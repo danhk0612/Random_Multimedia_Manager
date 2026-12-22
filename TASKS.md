@@ -1,5 +1,9 @@
 # 개발 Task
 
+## 현재 작업 — W0 Windows 기준선 (2026-12-21)
+
+[Windows Codex 인계서](docs/WINDOWS_CODEX_RESTART.md)의 W0부터 수행한다. W1–W4는 감상 UI 전면 개편, B1은 재현 결함별 수정, P1은 성능 측정이다. 배포 검증은 독립적으로 진행한다. 이전 T18 지시문은 해당 검증의 참고용이며 최신 SHA와 산출물을 사용한다.
+
 ## 공급자 자료 문의 상태 — 2026-10-14
 
 사용자가 공급자 자료 확인 진행을 승인했다. 공식 개발자 목록 안내 https://mailman.videolan.org/listinfo/vlc-devel 에서 수신처를 확인한 후 `vlc-devel@videolan.org`로 기술 문의를 발송했다. 제목: “Source/build materials for VideoLAN.LibVLC.Windows 3.0.23.1 / VLC 3.0.23-2 Windows binaries”. Gmail 발송 결과 SENT 확인이며 수신/목록 게시/담당자 응답이 확인된 것은 아니다. 중복 발송하거나 목록에 자동 가입하지 않는다.
@@ -7,7 +11,7 @@
 문의 범위는 기존 VideoLAN source/build 초안의 exact release/contrib·patch/build 자료, JAR/Lua 대응 관계 및 지원 파일/Java 고지 위치다. 공개 저장소의 검토 요약과 native inventory를 연결했으며 라이선스 변경·대체 번들을 요청하지 않았다. 해당 항목은 답변 대기다. Microsoft/Desktop 및 Skia에 별도로 문의한 것은 아니며 그 적용 범위 검토는 계속 미완료다. 답변 수령 시 필요한 해당 항목만 검토한다. 공개 배포 보류는 유지한다.
 
 
-## 현재 우선 상태 — PR #34 통합·외부 증거 및 클린 PC 대기
+## 당시 우선 상태 — PR #34 통합·외부 증거 및 클린 PC 대기
 
 PR #34를 `6e048b9`로 main에 통합했다. NuGet 12개 차이는 signature-aware content hash와 whole-archive hash의 의미 차이로 해소됐고, runtime 2개 metadata의 비교 기준도 수정됐다. 패키징 helper/CI의 정상·변조 구분 코드를 검토했고 exact 입력 `e4500fcc1879dbe968d078aa76a00c4a2ba652f3`의 Windows T18 run `38489221298` 성공 및 이후 head `4e32ae8`까지 결과 문서 3개만 변경된 것을 확인했다. 이번 병합 검토에서 Windows 실행·artifact 다운로드를 독립 재수행한 것은 아니다.
 
@@ -88,7 +92,7 @@ PR #34의 NuGet hash 불일치만 고성능 Work로 조사·보완해.
 | T18 | Windows 배포 및 통합 검증 | Astra | PR #29~#34 main 통합 / 자체 MIT·확보 자료 검사·NuGet 해시 보완 완료 / 외부 증거·클린 PC 대기, 공개 배포 보류 | T10~T13/T15~T17/T18A; D08 |
 | T19 | RTX VSR 기술 검증 | Astra | 후순위 | T09/T18; D09 착수 결정 |
 
-## 현재 우선 상태 — T18-D1 PR #34 제출·Windows 검증 완료
+## 당시 우선 상태 — T18-D1 PR #34 제출·Windows 검증 완료
 
 PR #33을 `79ec9f2`로 main에 통합했다. 검증 입력 `e27c80d`의 Windows CI `38350407460` / job `115141274710` 최초 성공과 이후 결과 문서 3개만 변경된 것을 확인했다. 42개 무결성 회귀·source/runtime ZIP 반복 byte·셸 정상 종료/재시작·ZIP 의존성 회귀가 통과했다. 병합 검토에서는 native/closure inventory의 1,285개 고유 path/hash 일치를 직접 대조했다. Windows 실행과 실제 artifact 다운로드는 이 검토에서 독립 재수행하지 않았다.
 
