@@ -64,6 +64,21 @@ public sealed class PreparedVideo : IAsyncDisposable
     private bool desiredMuted = true;
     private static bool privacyMuted;
     private static readonly HashSet<PreparedVideo> live = [];
+    // Keep LibVLC initialized across gaps between visits. This instance never owns media or a player.
+    private static readonly Lock runtimeGate = new();
+    private static LibVLC? runtimeAnchor;
+
+    // Called by the host only after all preparation and per-file disposal have drained.
+    public static Task ShutdownRuntimeAsync() => Task.Run(() =>
+    {
+        lock (runtimeGate)
+        {
+            var anchor = runtimeAnchor;
+            runtimeAnchor = null;
+            anchor?.Dispose();
+        }
+    });
+
     public static bool PrivacyMuted => privacyMuted;
     public bool AppMuted => desiredMuted;
     public static void SetPrivacyMuted(bool value)
@@ -170,9 +185,6 @@ public sealed class PreparedVideo : IAsyncDisposable
             if (owned.player.Length > 0 && requested >= owned.player.Length)
                 owned.completedPosition = owned.player.Length;
             await owned.RestorePositionAsync(owned.completedPosition.HasValue ? 0 : requested, cancellation);
-            owned.preparationStage = "pause confirmation";
-            owned.player.SetPause(true);
-            await owned.WaitAsync(() => owned.player.State == VLCState.Paused, cancellation);
             if (!owned.AudioUnavailable && owned.media.Tracks.Any(t => t.TrackType == TrackType.Audio) &&
                 (!owned.player.Mute || owned.player.Volume != 0))
                 throw new InvalidOperationException("준비 출력의 음소거/볼륨 0 확인 실패.");
@@ -198,7 +210,14 @@ public sealed class PreparedVideo : IAsyncDisposable
 
     private static (LibVLC Engine, VlcMedia Media, MediaPlayer Player, bool AudioUnavailable) CreateNative(string path, bool hardware)
     {
-        LibVLCSharp.Shared.Core.Initialize();
+        lock (runtimeGate)
+        {
+            if (runtimeAnchor is null)
+            {
+                LibVLCSharp.Shared.Core.Initialize();
+                runtimeAnchor = new LibVLC(false, "--no-audio", "--no-volume-save");
+            }
+        }
         bool audioUnavailable = !WindowsAudioEndpoint.IsAvailable();
         var options = new List<string> { audioUnavailable ? "--no-audio" : "--audio", "--aout=directsound,none", "--directx-volume=0",
             "--no-spdif", "--no-volume-save", "--no-video-title-show", "--no-sub-autodetect-file", "--stats" };
@@ -252,6 +271,7 @@ public sealed class PreparedVideo : IAsyncDisposable
             if (player.Time >= 0 && player.Time <= 1000) return;
             player.SetPause(false);
         }
+        bool confirmingPause = false;
         try
         {
             await WaitAsync(() => player.IsSeekable, cancellation);
@@ -265,9 +285,14 @@ public sealed class PreparedVideo : IAsyncDisposable
             await Task.Run(() => player.Time = target);
             await WaitAsync(() => media.Statistics.DecodedVideo > before &&
                 Math.Abs((double)player.Time - target) <= 1000, cancellation);
+            // A seek can reach its target but exhaust the stream before the pause takes effect.
+            confirmingPause = true;
+            preparationStage = "pause confirmation";
+            player.SetPause(true);
+            await WaitAsync(() => player.State == VLCState.Paused, cancellation);
         }
-        catch (Exception ex) when (ex is TimeoutException ||
-            (ex is InvalidOperationException && player.State == VLCState.Ended))
+        catch (Exception ex) when ((!confirmingPause && ex is TimeoutException) ||
+            (ex is InvalidOperationException && player.State == VLCState.Ended && (!confirmingPause || target > 0)))
         {
             cancellation.ThrowIfCancellationRequested();
             CheckFailure();
@@ -281,7 +306,10 @@ public sealed class PreparedVideo : IAsyncDisposable
             if (!await Task.Run(() => player.Play())) throw new InvalidOperationException("처음부터 준비 재시작 실패.");
             await WaitAsync(() => media.Statistics.DecodedVideo != beforeRestart, cancellation);
             await WaitForDecodedAsync(cancellation);
-            // The ordinary preparation still requires decode/output and Paused before Ready.
+            // Only one restart. Failure to pause this time must fail preparation.
+            preparationStage = "restore fallback: pause confirmation";
+            player.SetPause(true);
+            await WaitAsync(() => player.State == VLCState.Paused, cancellation);
         }
     }
 

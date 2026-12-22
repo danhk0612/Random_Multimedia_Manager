@@ -58,19 +58,29 @@ internal static class T13ViewingShortcutsVerification
             AddItem(comicCategory, comicPath2);
             var video = AddItem(videoCategory, videoPath);
 
-            var deletions = new DeletionService(db,
-                new DeletionJournal(Path.Combine(root, "delete-journal")), record =>
+            var journal = new T15NativeVerification.FaultJournal(Path.Combine(root, "delete-journal"));
+            var deletions = new DeletionService(db, journal, record =>
                 {
                     deleteCalls++;
                     File.Delete(record.Path);
                     return Task.FromResult(new FileDeletionResult(DeletionOutcome.Succeeded));
                 });
             await deletions.InitializeAsync();
+            var record = await deletions.PrepareAsync(video.PathKey, DeletionMode.Permanent);
+            journal.FailRemove = true;
+            await deletions.RecordResultAsync(record, new(DeletionOutcome.Cancelled));
+            journal.FailRemove = false;
 
             window = new ViewingWindow(db, deletions) { WindowStartupLocation = WindowStartupLocation.CenterScreen };
             window.Show();
             await Wait(() => ((ListBox)window.FindName("Categories")).Items.Count == 2
                 && ((FrameworkElement)window.FindName("SessionControls")).IsEnabled, "T13 category and session controls loaded");
+            var recover = (Button)window.FindName("RecoveryButton");
+            Check(recover.IsVisible && recover.IsEnabled && deletions.Pending.Count == 1, "W3 outstanding journal exposes recovery");
+            recover.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Wait(() => !GetField<bool>(window, "busy"), "W3 recovery finished");
+            Check(!recover.IsVisible && deletions.Pending.Count == 0 && deleteCalls == 0 && File.Exists(videoPath),
+                "W3 retry clears the cancelled journal without invoking file deletion");
             var categoryPicker = (ListBox)window.FindName("Categories");
             categoryPicker.SelectedItems.Add(categoryPicker.Items.Cast<Category>().Single(item => item.Id == comicCategory.Id));
             Check(categoryPicker.SelectedItems.Count == 1, "T13 comic category is selected from the bound items");
@@ -102,6 +112,9 @@ internal static class T13ViewingShortcutsVerification
                 "T13 I restores normal visit recording");
 
             var comicContent = window.Current!.ComicContent!;
+            Check(!FindElement<TextBlock>(comicContent, c => c.Name == "StatusText").Text.Contains("여세요") &&
+                DockPanel.GetDock(FindElement<Border>(comicContent, c => c.Name == "Toolbar")) == Dock.Bottom,
+                "W3 embedded comic replaces the open prompt with page tools below the image");
             var displayMode = FindElement<ComboBox>(comicContent, control => control.Name == "DisplayModeBox");
             var zoomText = FindElement<TextBlock>(comicContent, control => control.Name == "ZoomText");
             displayMode.SelectedItem = displayMode.Items.Cast<ComboBoxItem>()
@@ -181,7 +194,7 @@ internal static class T13ViewingShortcutsVerification
             Check(window.Current!.Item.Id == currentComicId, "T13 busy state blocks the keyboard navigation command");
             SetField(window, "busy", false);
 
-            using (var connection = new SqliteConnection($"Data Source={Path.Combine(root, "library.db")}"))
+            using (var connection = new SqliteConnection($"Data Source={Path.Combine(root, "library.db")};Pooling=False"))
             {
                 connection.Open();
                 using var command = connection.CreateCommand();
@@ -197,21 +210,33 @@ internal static class T13ViewingShortcutsVerification
                 && window.Current?.Item.Id == saveFailedComicId
                 && window.Coordinator.View.Pending?.VisitId == saveFailedVisitId,
                 "T13 SaveFailed navigation key preserves the frozen visit and cannot navigate");
+            Check(((Button)window.FindName("RetryButton")).IsVisible && ((Button)window.FindName("ResumeButton")).IsVisible
+                && !((Button)window.FindName("CancelButton")).IsVisible, "W3 save failure exposes both recovery actions");
+            var showDetail = (System.Windows.Controls.Primitives.ToggleButton)window.FindName("ShowDetail");
+            Check(!showDetail.IsVisible && ((TextBlock)window.FindName("Status")).Text.Contains("저장하지 못했습니다"),
+                "W3 confirmed rollback shows recovery guidance without empty details");
+            ClickButton(window, "저장 재시도");
+            await Wait(() => !GetField<bool>(window, "busy"), "W3 repeated save completed");
+            Check(window.Coordinator.View.Phase == SessionPhase.SaveFailed
+                && window.Coordinator.View.Pending?.VisitId == saveFailedVisitId
+                && ((Button)window.FindName("RetryButton")).IsEnabled && ((Button)window.FindName("ResumeButton")).IsVisible,
+                "W3 a second failed save retains the same visit and recovery actions");
             WindowStyle failedStyle = window.WindowStyle;
             WindowState failedWindowState = window.WindowState;
             var failedFullscreenKey = PressKey(window, Key.F11);
             Check(failedFullscreenKey.Handled && window.WindowStyle == failedStyle && window.WindowState == failedWindowState,
                 "T13 SaveFailed F11 cannot change the viewing window state");
-            using (var connection = new SqliteConnection($"Data Source={Path.Combine(root, "library.db")}"))
+            using (var connection = new SqliteConnection($"Data Source={Path.Combine(root, "library.db")};Pooling=False"))
             {
                 connection.Open();
                 using var command = connection.CreateCommand();
                 command.CommandText = "DROP TRIGGER t13_fail_visit;";
                 command.ExecuteNonQuery();
             }
-            var resumeResult = await window.Coordinator.ResumeAfterSaveFailureAsync(Guid.NewGuid());
-            Invoke(window, "Controls");
-            Check(resumeResult.Status == SessionStatus.Completed && window.Coordinator.View.Phase == SessionPhase.Active
+            ClickButton(window, "저장 취소 후 감상 복귀");
+            await Wait(() => !GetField<bool>(window, "busy"), "W3 resume finished");
+            Check(!((Button)window.FindName("ResumeButton")).IsVisible && !showDetail.IsVisible
+                && window.Coordinator.View.Phase == SessionPhase.Active
                 && window.Coordinator.View.Pending?.VisitId == saveFailedVisitId,
                 "T13 SaveFailed recovery resumes the existing visit without committing navigation");
 
@@ -228,10 +253,17 @@ internal static class T13ViewingShortcutsVerification
                 || toolbar.Visibility != Visibility.Collapsed) && DateTime.UtcNow < idleDeadline)
                 await Task.Delay(25);
             Check(((FrameworkElement)window.FindName("TopChrome")).Visibility == Visibility.Collapsed
+                && ((FrameworkElement)window.FindName("BottomChrome")).Visibility == Visibility.Collapsed
                 && toolbar.Visibility == Visibility.Collapsed,
                 "T13 fullscreen auto-hides common and comic controls after three idle seconds");
-            RevealWithMouse(window);
+            // Re-hit-testing a stationary cursor must not undo the idle transition.
+            RaiseMouseMove(window);
+            Check(((FrameworkElement)window.FindName("BottomChrome")).Visibility == Visibility.Collapsed,
+                "W3 stationary mouse event keeps fullscreen controls hidden");
+            SetField(window, "lastFullscreenPointer", Mouse.GetPosition(window) + new Vector(1, 0));
+            RaiseMouseMove(window);
             Check(((FrameworkElement)window.FindName("TopChrome")).Visibility == Visibility.Visible
+                && ((FrameworkElement)window.FindName("BottomChrome")).Visibility == Visibility.Visible
                 && toolbar.Visibility == Visibility.Visible,
                 "T13 mouse movement restores fullscreen controls");
 
@@ -269,7 +301,11 @@ internal static class T13ViewingShortcutsVerification
             var startButton = FindElement<Button>(window, button => Equals(button.Content, "랜덤 시작"));
             Check(ReferenceEquals(Keyboard.FocusedElement, startButton), "T13 video shortcut uses a non-input keyboard focus");
             Check(((FrameworkElement)window.FindName("VideoControls")).IsEnabled, "T13 video controls are enabled before Space");
+            Check(((FrameworkElement)window.FindName("VideoSurface")).ActualHeight > 0 &&
+                ((FrameworkElement)window.FindName("VideoControls")).IsVisible, "W3 video surface and controls are visible together");
             var playKey = PressKey(window, Key.Space);
+            if (!playKey.Handled)
+                Console.Error.WriteLine($"T13 Space modifiers={Keyboard.Modifiers}, focus={Keyboard.FocusedElement}, ime={GetField<bool>(window, "imeComposing")}, enabled={window.IsEnabled}, modal={GetField<int>(window, "modalInputDepth")}, privacy={RandomMultimediaManager.App.Video.PreparedVideo.PrivacyMuted}");
             Check(playKey.Handled, "T13 Space is consumed for the active video");
             await Wait(() => videoMedia.Video!.Snapshot(videoMedia.VideoVisit).State == VLCState.Playing
                 && ((FrameworkElement)window.FindName("VideoControls")).IsEnabled,
@@ -345,6 +381,7 @@ internal static class T13ViewingShortcutsVerification
                 || videoControls.Visibility != Visibility.Collapsed) && DateTime.UtcNow < videoIdleDeadline)
                 await Task.Delay(25);
             Check(((FrameworkElement)window.FindName("TopChrome")).Visibility == Visibility.Collapsed
+                && ((FrameworkElement)window.FindName("BottomChrome")).Visibility == Visibility.Collapsed
                 && videoControls.Visibility == Visibility.Collapsed,
                 "T13 fullscreen auto-hides video controls");
             PressKey(window, Key.M);
@@ -410,6 +447,25 @@ internal static class T13ViewingShortcutsVerification
             Check(confirmationCount == 1 && repeatedDeleteConsumed && deleteCalls == 1 && !File.Exists(videoPath),
                 "T13 one confirmed Delete executes once despite a repeated key");
 
+            var brokenPath = Path.Combine(root, "broken.mp4");
+            await File.WriteAllBytesAsync(brokenPath, [0, 0, 0, 8, 102, 116, 121, 112]);
+            var broken = AddItem(videoCategory, brokenPath);
+            var errorWindow = new ViewingWindow(db, initialManualItemId: broken.Id) { Owner = window };
+            try
+            {
+                errorWindow.Show();
+                await Wait(() => !GetField<bool>(errorWindow, "busy") &&
+                    ((TextBlock)errorWindow.FindName("Status")).Text.Length > 0, "W3 invalid video finished");
+                var details = (TextBox)errorWindow.FindName("Detail");
+                var toggle = (System.Windows.Controls.Primitives.ToggleButton)errorWindow.FindName("ShowDetail");
+                Check(errorWindow.Current is null && errorWindow.Coordinator.View.Pending is null &&
+                    toggle.IsVisible && !details.IsVisible && !((TextBlock)errorWindow.FindName("Status")).Text.Contains('\n'),
+                    "W3 invalid video keeps engine diagnostics folded without a visit");
+                toggle.IsChecked = true;
+                Check(details.IsVisible && details.IsReadOnly && details.Text.Contains('\n'),
+                    "W3 full engine diagnostics are available on request");
+            }
+            finally { await errorWindow.RequestCloseAsync(); }
             Check(Route(window, Key.F2, ModifierKeys.None, false) == false,
                 "T13 unrelated key is not consumed");
         }
@@ -471,7 +527,7 @@ internal static class T13ViewingShortcutsVerification
         return args;
     }
 
-    private static void RevealWithMouse(Window window)
+    private static void RaiseMouseMove(Window window)
     {
         var args = new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount)
         { RoutedEvent = Mouse.PreviewMouseMoveEvent };

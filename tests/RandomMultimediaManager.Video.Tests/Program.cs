@@ -16,9 +16,18 @@ internal static class Program
         window.Loaded += async (_, _) =>
         {
             int code = 0;
-            try { await RunAsync(surface, args); }
+            try
+            {
+                if (args is ["--b2"]) await MeasureRuntimeAsync(surface);
+                else await RunAsync(surface, args);
+            }
             catch (Exception ex) { Console.Error.WriteLine(ex); code = 1; }
-            finally { window.Close(); app.Shutdown(code); }
+            finally
+            {
+                await PreparedVideo.ShutdownRuntimeAsync();
+                window.Close();
+                app.Shutdown(code);
+            }
         };
         return app.Run(window);
     }
@@ -27,6 +36,51 @@ internal static class Program
     {
         if (!condition) throw new InvalidOperationException(message);
         Console.WriteLine($"PASS {message}");
+    }
+
+    private static async Task MeasureRuntimeAsync(Grid surface)
+    {
+        // Optional repeated-open probe. Process counts are observations, not portable pass thresholds.
+        string copy = Path.Combine(Path.GetTempPath(), $"rmm-b2-{Guid.NewGuid():N}.mp4");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "silent.mp4"), copy);
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        void Sample(string stage)
+        {
+            process.Refresh();
+            Console.WriteLine($"B2 {stage} handles={process.HandleCount} privateBytes={process.PrivateMemorySize64} threads={process.Threads.Count}");
+        }
+        try
+        {
+            var session = Guid.NewGuid();
+            var item = Guid.NewGuid();
+            Sample("cold");
+            for (int i = 1; i <= 100; i++)
+            {
+                var operation = new VideoOperation(session, Guid.NewGuid(), item);
+                var result = await PreparedVideo.PrepareAsync(surface, operation, copy,
+                    PlaybackProgress.Video(i % 2 == 0 ? 5999 : 0), true, CancellationToken.None);
+                await using (var video = result.Video ?? throw new InvalidOperationException($"B2 {i}: {result.Error}"))
+                {
+                    video.Activate(new VideoVisit(operation, Guid.NewGuid()), 0, true);
+                    await Task.Delay(120);
+                }
+                if (surface.Children.Count != 0) throw new InvalidOperationException($"B2 {i}: retained video surface");
+                using (File.Open(copy, FileMode.Open, FileAccess.Read, FileShare.None)) { }
+                if (i == 1 || i % 5 == 0)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    await Task.Delay(100);
+                    Sample(i.ToString());
+                }
+            }
+            await PreparedVideo.ShutdownRuntimeAsync();
+            await Task.Delay(1800);
+            Sample("released");
+            Console.WriteLine("PASS B2 100 video activations, removals and exclusive opens");
+        }
+        finally { File.Delete(copy); }
     }
 
     private static async Task RunAsync(Grid surface, string[] args)
@@ -128,6 +182,22 @@ internal static class Program
                     if (iteration == 2)
                     {
                         long duration = current.Snapshot(visit).DurationMs;
+                        if (duration > 1000 && Path.GetFileName(source) == "silent.mp4")
+                        {
+                            foreach (long remaining in new long[] { 1, 115, 250 })
+                            {
+                                // Exercise a seek inside the last second, distinct from the exact end below.
+                                var nearToken = Operation();
+                                var near = await PreparedVideo.PrepareAsync(surface, nearToken, copy,
+                                    PlaybackProgress.Video(duration - remaining), true, CancellationToken.None);
+                                candidate = near.Video;
+                                Check(near.Status == VideoPreparationStatus.Ready && candidate is not null &&
+                                    candidate.CanActivate(nearToken) && !candidate.RestoredCompleted,
+                                    $"near-end restore ({remaining} ms left) Ready without marking completed: {near.Error}");
+                                await candidate!.DisposeAsync();
+                                candidate = null;
+                            }
+                        }
                         var boundaryToken = Operation();
                         var boundary = await PreparedVideo.PrepareAsync(surface, boundaryToken, copy,
                             PlaybackProgress.Video(duration), false, CancellationToken.None);

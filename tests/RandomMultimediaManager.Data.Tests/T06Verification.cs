@@ -52,6 +52,138 @@ internal static class T06Verification
             await Expect(f.C.NextAsync(Id()), SessionStatus.SelectionRequired);
             await Expect(f.C.LeaveAsync(Id()));
         });
+        await Scenario("P3 scoped candidate order, history and isolation match full snapshot", async f =>
+        {
+            var second = new Category(Id(), "Another", MediaType.Video);
+            var outside = new Category(Id(), "Outside", MediaType.Video);
+            f.Db.SaveCategory(second);
+            f.Db.SaveCategory(outside);
+            f.Db.AddSource(new(Id(), second.Id, @"C:\Media", @"C:\MEDIA"));
+            f.Db.AddSource(new(Id(), outside.Id, @"C:\Media", @"C:\MEDIA"));
+            var samePath = f.A with { Id = Id(), CategoryId = second.Id };
+            var other = f.D with { Id = Id(), CategoryId = outside.Id };
+            f.Db.ApplyObservedItems([samePath, other], []);
+            f.Db.SetRandomExcluded(f.B.Id, true);
+            f.Db.CommitVisit(new(Id(), f.D.Id, f.Now - 1, VisitOrigin.Manual, false, PlaybackProgress.Video(1)));
+            f.Db.CommitVisit(new(Id(), f.D.Id, f.Now - 864000000, VisitOrigin.Manual, false, PlaybackProgress.Video(2)));
+            f.Db.CommitVisit(new(Id(), other.Id, f.Now, VisitOrigin.Manual, false, PlaybackProgress.Video(3)));
+            var selected = new HashSet<Guid> { f.Category.Id, second.Id };
+            var full = f.Db.GetSessionSnapshot();
+            var scoped = f.Db.GetSessionSnapshot(selected);
+            Check(scoped.Categories.SequenceEqual(full.Categories.Where(c => selected.Contains(c.Id)))
+                && scoped.Sources.SequenceEqual(full.Sources.Where(s => selected.Contains(s.CategoryId)))
+                && scoped.Items.SequenceEqual(full.Items.Where(i => selected.Contains(i.CategoryId)))
+                && scoped.LastViewed.Count == 1 && scoped.LastViewed[f.D.Id] == f.Now - 1,
+                "only selected rows and latest history in original order");
+            var seen = new HashSet<Guid>();
+            var blocked = new HashSet<string>();
+            IEnumerable<Guid> Candidates(CandidateSnapshot snapshot) =>
+                CandidatePolicy.GetCandidates(snapshot, selected, seen, blocked, f.Now).Select(i => i.Id);
+            Check(Candidates(scoped).SequenceEqual(Candidates(full))
+                && Candidates(scoped).SequenceEqual([samePath.Id, f.A.Id]), "same path keeps both item IDs");
+            seen.Add(samePath.Id);
+            Check(Candidates(scoped).SequenceEqual([f.A.Id]), "seen applies to item ID");
+            blocked.Add(f.A.PathKey);
+            f.Db.SetDeletionIsolation(blocked, false, false);
+            await Expect(f.C.StartRandomAsync(Id(), selected), SessionStatus.NoCandidates);
+            f.Db.SetDeletionIsolation([], false, true);
+            await Expect(f.C.StartRandomAsync(Id(), selected), SessionStatus.CommitUnknown);
+            f.Db.SetDeletionIsolation([], false, false);
+            await Expect(f.C.StartRandomAsync(Id(), selected));
+            Check(f.C.View.Pending!.ItemId == samePath.Id, "first candidate");
+            await Expect(f.C.NextAsync(Id()));
+            Check(f.C.View.Pending!.ItemId == f.A.Id, "next candidate");
+            await Expect(f.C.LeaveAsync(Id()));
+        });
+        await Scenario("P5 manual and duplicate visits use point reads, skipping missing slots", async f =>
+        {
+            var queries = new List<string>();
+            f.Db.QueryObserver = queries.Add;
+            foreach (var item in new[] { f.A, f.B, f.A, f.D })
+                await Expect(f.C.OpenManualAsync(Id(), item.Id));
+            await Expect(f.C.PreviousAsync(Id()));
+            Check(f.C.View.Cursor == 2 && f.C.View.Pending!.ItemId == f.A.Id, "nearest duplicate");
+            await Expect(f.C.NextAsync(Id()));
+            Check(f.C.View.Cursor == 3 && f.C.View.Pending!.Origin == VisitOrigin.Forward, "forward from duplicate");
+            Check(!queries.Any(sql => sql.Contains("FROM Category") || sql.Contains("FROM ViewHistory"))
+                && queries.Count(sql => sql == "SELECT * FROM MediaItem WHERE Id=$id;") == 6,
+                "one item lookup per command without candidate reads");
+            f.Db.ApplyObservedItems([], [f.A.Id]);
+            queries.Clear();
+            await Expect(f.C.PreviousAsync(Id()));
+            Check(f.C.View.Cursor == 1 && f.C.View.Pending!.ItemId == f.B.Id, "missing back skipped");
+            var current = f.C.View.Pending;
+            await Expect(f.C.PreviousAsync(Id()), SessionStatus.NoPrevious);
+            await Expect(f.C.OpenManualAsync(Id(), f.A.Id), SessionStatus.Failed);
+            await Expect(f.C.OpenManualAsync(Id(), Id()), SessionStatus.Failed);
+            Check(f.C.View.Pending == current && f.C.View.Cursor == 1, "missing or unknown target retains visit");
+            await Expect(f.C.NextAsync(Id()));
+            Check(f.C.View.Cursor == 3 && f.C.View.Pending!.ItemId == f.D.Id, "missing forward skipped");
+            f.Db.ApplyObservedItems([], [f.B.Id]);
+            queries.Clear();
+            await Expect(f.C.PreviousAsync(Id()), SessionStatus.NoPrevious);
+            Check(queries.Count(sql => sql == "SELECT * FROM MediaItem WHERE Id=$id;") == 2,
+                "each distinct missing ID checked once in this snapshot");
+            f.Db.ApplyObservedItems([f.A], []);
+            await Expect(f.C.PreviousAsync(Id()));
+            Check(f.C.View.Cursor == 2, "next command sees reappeared ID");
+            await Expect(f.C.LeaveAsync(Id()));
+        });
+        await Scenario("P5 skip deleted slots but never bypass an isolated neighbor", async f =>
+        {
+            foreach (var item in new[] { f.A, f.B, f.D })
+                await Expect(f.C.OpenManualAsync(Id(), item.Id));
+            await Expect(f.C.ReportDeletionAsync(Id(), f.B.PathKey, DeletionOutcome.Succeeded));
+            f.Db.ApplyDeletion(Id(), f.B.PathKey, [f.B.Id]);
+            f.Db.ApplyObservedItems([f.B], []);
+            Check(!f.Db.GetSessionItem(f.B.Id).IsMissing, "reappeared file still has a deleted session slot");
+            f.Db.SetDeletionIsolation([f.A.PathKey], false, false);
+            var current = f.C.View.Pending;
+            await Expect(f.C.PreviousAsync(Id()), SessionStatus.Failed);
+            Check(f.C.View.Pending == current && f.C.View.Cursor == 2, "blocked neighbor preserves visit");
+            f.Db.SetDeletionIsolation([], false, false);
+            await Expect(f.C.PreviousAsync(Id()));
+            Check(f.C.View.Cursor == 0 && f.C.View.Pending!.ItemId == f.A.Id, "back skips deleted ID");
+            await Expect(f.C.NextAsync(Id()));
+            Check(f.C.View.Cursor == 2 && f.C.View.Pending!.ItemId == f.D.Id, "forward skips deleted ID");
+            await Expect(f.C.LeaveAsync(Id()));
+        });
+        await Scenario("P5 missing Forward falls back to random and respects exhaustion", async f =>
+        {
+            await Expect(f.C.StartRandomAsync(Id(), [f.Category.Id]));
+            var first = f.C.View.Pending!.ItemId;
+            await Expect(f.C.NextAsync(Id()));
+            var second = f.C.View.Pending!.ItemId;
+            await Expect(f.C.PreviousAsync(Id()));
+            f.Db.ApplyObservedItems([], [second]);
+            var queries = new List<string>();
+            f.Db.QueryObserver = queries.Add;
+            await Expect(f.C.NextAsync(Id()));
+            var visit = f.C.View.Pending!;
+            Check(visit.Origin == VisitOrigin.Random && visit.ItemId != first && visit.ItemId != second
+                && f.DrawCounts.SequenceEqual([3, 2, 1]), "fresh draw only after skipping Forward");
+            Check(queries.Count(sql => sql == "BEGIN DEFERRED;") == 1, "one snapshot spans Forward and draw");
+            await Expect(f.C.NextAsync(Id()), SessionStatus.NoCandidates);
+            Check(f.C.View.Pending == visit && f.C.View.Cursor == 1, "exhaustion keeps inserted visit");
+            await Expect(f.C.LeaveAsync(Id()));
+        });
+        await Scenario("P3 Forward preserves manual visits outside random selection", async f =>
+        {
+            var outside = new Category(Id(), "Manual", MediaType.Video);
+            f.Db.SaveCategory(outside);
+            var other = f.D with { Id = Id(), CategoryId = outside.Id };
+            f.Db.ApplyObservedItems([other], []);
+            await Expect(f.C.StartRandomAsync(Id(), [f.Category.Id]));
+            await Expect(f.C.OpenManualAsync(Id(), other.Id));
+            await Expect(f.C.PreviousAsync(Id()));
+            await Expect(f.C.NextAsync(Id()));
+            Check(f.C.View.Pending!.ItemId == other.Id && f.C.View.Pending.Origin == VisitOrigin.Forward,
+                "manual item outside selection restored by Forward");
+            await Expect(f.C.NextAsync(Id()));
+            Check(f.C.View.Pending!.Origin == VisitOrigin.Random && f.DrawCounts.SequenceEqual([3, 2]),
+                "tail uses original random selection");
+            await Expect(f.C.LeaveAsync(Id()));
+        });
         await Scenario("random uniform item draw, fixed selection and exhaustion", async f =>
         {
             var selection = new HashSet<Guid> { f.Category.Id };

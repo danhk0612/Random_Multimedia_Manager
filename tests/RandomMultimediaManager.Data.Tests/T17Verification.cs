@@ -77,6 +77,25 @@ internal static class T17Verification
                 "T17 no-history filter");
 
             browser.SelectedHistoryFilter = browser.HistoryFilters[0];
+            browser.SelectedItem = browser.VisibleItems.Single(row => row.Item.Id == alpha.Id);
+            database.CommitVisit(new(Guid.NewGuid(), alpha.Id, 5000, VisitOrigin.Manual,
+                false, PlaybackProgress.Video(80)));
+            database.CommitVisit(new(Guid.NewGuid(), alpha.Id, 4000, VisitOrigin.Manual,
+                false, PlaybackProgress.Video(90)));
+            Directory.CreateDirectory(Path.Combine(root, "nested"));
+            Add(Path.Combine("nested", "alpha.mp4"), category);
+            await browser.RefreshAsync();
+            var snapshot = database.GetSessionSnapshot();
+            var expected = snapshot.Items.Where(item => item.CategoryId == category.Id)
+                .Select(item => new LibraryFileRow(item, category.Name,
+                    snapshot.LastViewed.TryGetValue(item.Id, out long time) ? time : null))
+                .OrderBy(row => row.FileName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(row => row.Item.Path, StringComparer.OrdinalIgnoreCase);
+            Check(browser.VisibleItems.SequenceEqual(expected),
+                "P2 category rows match snapshot including tied file names, flags and null history");
+            Check(browser.SelectedItem?.Item.Id == alpha.Id && browser.SelectedItem.LastViewedAtUtc == 5000,
+                "P2 refresh retains selection and uses the latest visit regardless of insertion order");
+
             browser.SelectedCategory = otherCategory;
             await browser.RefreshAsync();
             Check(browser.VisibleItems.Count == 1 && browser.VisibleItems[0].Item.Id == other.Id,

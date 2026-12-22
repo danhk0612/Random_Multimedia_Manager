@@ -26,11 +26,22 @@ public sealed partial class LibraryDatabase
             Enum.Parse<MediaType>(r.GetString(2)), r.GetBoolean(3)));
     public IReadOnlyList<CategorySource> GetSources(Guid categoryId) => Read(
         "SELECT * FROM CategorySource WHERE CategoryId=$id ORDER BY Id;", ReadSource, ("$id", Id(categoryId)));
+    private static MediaItem ReadItem(SqliteDataReader r) => new(
+        Guid.Parse(r.GetString(0)), Guid.Parse(r.GetString(1)), Enum.Parse<MediaType>(r.GetString(2)),
+        r.GetString(3), r.GetString(4), r.GetInt64(5), r.GetInt64(6), r.GetBoolean(7),
+        r.GetBoolean(8), r.GetBoolean(9));
     public IReadOnlyList<MediaItem> GetItems(Guid categoryId) => Read(
-        "SELECT * FROM MediaItem WHERE CategoryId=$id ORDER BY Id;", r => new MediaItem(
-            Guid.Parse(r.GetString(0)), Guid.Parse(r.GetString(1)), Enum.Parse<MediaType>(r.GetString(2)),
-            r.GetString(3), r.GetString(4), r.GetInt64(5), r.GetInt64(6), r.GetBoolean(7),
-            r.GetBoolean(8), r.GetBoolean(9)), ("$id", Id(categoryId)));
+        "SELECT * FROM MediaItem WHERE CategoryId=$id ORDER BY Id;", ReadItem, ("$id", Id(categoryId)));
+
+    // One SQLite read snapshot. IX_History_ItemTime supplies the latest visit for each listed item.
+    internal IReadOnlyList<(MediaItem Item, long? LastViewedAtUtc)> GetLibraryItems(Guid categoryId) => Read(
+        """
+        SELECT m.Id, m.CategoryId, m.MediaType, m.Path, m.PathKey, m.FileSize, m.LastWriteTimeUtc,
+               m.IsFavorite, m.IsRandomExcluded, m.IsMissing,
+               (SELECT MAX(h.ViewedAtUtc) FROM ViewHistory h WHERE h.MediaItemId = m.Id)
+        FROM MediaItem m WHERE m.CategoryId = $id ORDER BY m.Id;
+        """, r => (ReadItem(r), r.IsDBNull(10) ? (long?)null : r.GetInt64(10)), ("$id", Id(categoryId)));
+
     public IReadOnlyList<ViewHistory> GetHistory(Guid itemId) => Read(
         "SELECT * FROM ViewHistory WHERE MediaItemId=$id ORDER BY ViewedAtUtc,VisitId;",
         r => new ViewHistory(Guid.Parse(r.GetString(0)), Guid.Parse(r.GetString(1)),

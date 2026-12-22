@@ -3,8 +3,13 @@ using System.IO.Compression;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using RandomMultimediaManager.App;
 using RandomMultimediaManager.App.Data;
+using RandomMultimediaManager.App.Deletion;
+using RandomMultimediaManager.App.Scanning;
 using RandomMultimediaManager.App.Sessions;
+using RandomMultimediaManager.App.Video;
+using RandomMultimediaManager.App.ViewModels;
 using RandomMultimediaManager.App.Viewing;
 using RandomMultimediaManager.App.Views;
 using RandomMultimediaManager.Core;
@@ -13,7 +18,7 @@ using SkiaSharp;
 internal static class Program
 {
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         var app = new VerificationApp { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var surface = new Grid();
@@ -21,10 +26,38 @@ internal static class Program
         window.Loaded += async (_, _) =>
         {
             int code = 0;
-            try { await Verify(surface); await T12NativeVerification.Run(surface); await T15NativeVerification.Run(); await T16VideoVerification.Run(surface); await T17LibraryBrowserVerification.Run(); await T13ViewingShortcutsVerification.Run(); await T18A2NativeVerification.Run();
-            await T18A4NativeVerification.Run(); }
+            try
+            {
+                bool b1 = args is ["--b1"];
+                if (!b1) await Verify(surface, false, w1: true);
+                if (args is ["--w1"]) return;
+                if (args is ["--w3"])
+                {
+                    await T13ViewingShortcutsVerification.Run();
+                    return;
+                }
+                if (args is ["--w2"])
+                {
+                    await T17LibraryBrowserVerification.Run();
+                    return;
+                }
+                await Verify(surface, b1);
+                if (b1) return;
+                await T12NativeVerification.Run(surface);
+                await T15NativeVerification.Run();
+                await T16VideoVerification.Run(surface);
+                await T17LibraryBrowserVerification.Run();
+                await T13ViewingShortcutsVerification.Run();
+                await T18A2NativeVerification.Run();
+                await T18A4NativeVerification.Run();
+            }
             catch (Exception ex) { Console.Error.WriteLine(ex); code = 1; }
-            finally { window.Close(); app.Shutdown(code); }
+            finally
+            {
+                await PreparedVideo.ShutdownRuntimeAsync();
+                window.Close();
+                app.Shutdown(code);
+            }
         };
         return app.Run(window);
     }
@@ -41,10 +74,11 @@ internal static class Program
         var deadline=DateTime.UtcNow.AddSeconds(45);
         while(!condition()) { if(DateTime.UtcNow>deadline) throw new TimeoutException("UI condition"); await Task.Delay(50); }
     }
-    private static async Task Verify(Grid surface)
+    private static async Task Verify(Grid surface, bool b1, bool w1 = false)
     {
         string root = Path.Combine(Path.GetTempPath(), "rmm-t11-" + Guid.NewGuid());
         Directory.CreateDirectory(root);
+        bool failed = false;
         try
         {
             string comicPath = Path.Combine(root,"comic.cbz");
@@ -59,6 +93,23 @@ internal static class Program
             string videoPath=Path.Combine(root,"silent.mp4");
             File.Copy(Path.Combine(AppContext.BaseDirectory,"silent.mp4"),videoPath);
             using var db=LibraryDatabase.Open(Path.Combine(root,"library.db"));
+            if (w1)
+            {
+                var service = new DeletionService(db, new DeletionJournal(Path.Combine(root, "empty-journal")),
+                    _ => throw new InvalidOperationException("Unexpected deletion"));
+                await service.InitializeAsync();
+                var emptyMain = new MainWindow(db, service);
+                try
+                {
+                    emptyMain.Show();
+                    var emptyBrowser = (LibraryBrowserView)emptyMain.FindName("LibraryBrowser");
+                    await Wait(() => ((LibraryBrowserViewModel)emptyBrowser.DataContext).StatusMessage.Contains("등록된 분류"));
+                    Check(((TextBlock)emptyBrowser.FindName("FirstSteps")).IsVisible &&
+                        !((Button)emptyMain.FindName("RandomStart")).IsEnabled && ((Button)emptyMain.FindName("Manage")).IsVisible,
+                        "W2 empty library explains setup and disables random start");
+                }
+                finally { await emptyMain.StopScanningAsync(); emptyMain.Close(); }
+            }
             var comicCategory=new Category(Guid.NewGuid(),"Comic",MediaType.Comic);
             var videoCategory=new Category(Guid.NewGuid(),"Video",MediaType.Video);
             foreach(var category in new[]{comicCategory,videoCategory})
@@ -73,6 +124,11 @@ internal static class Program
             }
             var comic=Item(comicCategory,comicPath); var video=Item(videoCategory,videoPath);
             db.ApplyObservedItems([comic,video],[]);
+            if (w1)
+            {
+                await VerifyStart(db, root, comic, video);
+                return;
+            }
             db.SaveProgress(comic.Id,PlaybackProgress.Comic(2,.3),1);
             ViewingMedia? current=null;
             var content=new ContentControl(); surface.Children.Add(content);
@@ -137,10 +193,10 @@ internal static class Program
             await Task.Delay(5500);
             await Wait(() => ((FrameworkElement)ui.FindName("SessionControls")).IsEnabled);
             Check(db.GetProgress(uiFirst.ItemId) is not null,"UI five-second progress checkpoint");
-            Click("다음");
+            Click("다음 파일");
             await Wait(() => ui.Coordinator.View.ActiveToken != uiFirst && ((FrameworkElement)ui.FindName("SessionControls")).IsEnabled);
             Check(ui.Current!.Item.Id!=uiFirst.ItemId,"UI mixed media next");
-            Click("이전");
+            Click("이전 파일");
             await Wait(() => ui.Coordinator.View.ActiveToken?.ItemId==uiFirst.ItemId && ((FrameworkElement)ui.FindName("SessionControls")).IsEnabled);
             Check(ui.Coordinator.View.ActiveToken!.VisitId!=uiFirst.VisitId,"UI back creates new visit");
             bool closed=false; ui.Closed+=(_,_)=>closed=true;
@@ -186,11 +242,11 @@ internal static class Program
             ClickOn(browserSession, "랜덤 시작");
             await Wait(() => browserSession.Current is not null
                 && ((FrameworkElement)browserSession.FindName("SessionControls")).IsEnabled);
-            await ClickOnAndWait(browserSession, "다음",
+            await ClickOnAndWait(browserSession, "다음 파일",
                 () => browserSession.Coordinator.View.Slots.Count == 2
                     && ((FrameworkElement)browserSession.FindName("SessionControls")).IsEnabled);
             Guid forwardItemId = browserSession.Coordinator.View.Slots[1].ItemId;
-            await ClickOnAndWait(browserSession, "이전",
+            await ClickOnAndWait(browserSession, "이전 파일",
                 () => browserSession.Coordinator.View.Cursor == 0
                     && ((FrameworkElement)browserSession.FindName("SessionControls")).IsEnabled);
             Guid priorItemId = browserSession.Coordinator.View.ActiveToken!.ItemId;
@@ -203,9 +259,30 @@ internal static class Program
                 && browserSession.Coordinator.View.Slots[1].ItemId == comic.Id
                 && browserSession.Coordinator.View.Slots[2].ItemId == forwardItemId,
                 "T17 manual library open inserts after the cursor and preserves Forward history");
-            await ClickOnAndWait(browserSession, "다음",
-                () => browserSession.Current?.Item.Id == forwardItemId
-                    && ((FrameworkElement)browserSession.FindName("SessionControls")).IsEnabled);
+            // The focused run fixes the six-second fixture at its last millisecond.
+            // The full suite still exercises the position actually saved by the previous visit.
+            if (b1)
+                db.SaveProgress(forwardItemId, PlaybackProgress.Video(5999), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            var savedMs = db.GetProgress(forwardItemId)?.Position.VideoPositionMs;
+            Console.WriteLine($"T17 Forward target={forwardItemId} savedMs={savedMs} from={browserSession.Current!.Item.Id}");
+            try
+            {
+                await ClickOnAndWait(browserSession, "다음 파일",
+                    () => ((FrameworkElement)browserSession.FindName("SessionControls")).IsEnabled);
+                Check(browserSession.Current?.Item.Id == forwardItemId, "T17 Forward opened the retained video");
+            }
+            catch
+            {
+                var status = ((TextBlock)browserSession.FindName("Status")).Text;
+                Console.Error.WriteLine($"T17 Forward current={browserSession.Current?.Item.Id} cursor={browserSession.Coordinator.View.Cursor} status={status}");
+                try
+                {
+                    if (!await browserSession.RequestCloseAsync())
+                        Console.Error.WriteLine($"T17 close failed: {browserSession.CloseError}");
+                }
+                catch (Exception close) { Console.Error.WriteLine($"T17 close failed: {close}"); }
+                throw;
+            }
             var beforeNoOp = browserSession.Current;
             var tokenBeforeNoOp = browserSession.Coordinator.View.ActiveToken;
             await SelectFromLibraryAsync(browserSession, videoCategory,
@@ -215,7 +292,7 @@ internal static class Program
                 && ((FrameworkElement)browserSession.FindName("SessionControls")).IsEnabled);
             Check(ReferenceEquals(browserSession.Current, beforeNoOp)
                 && browserSession.Coordinator.View.ActiveToken == tokenBeforeNoOp
-                && ((TextBlock)browserSession.FindName("Status")).Text == "NoOp",
+                && ((TextBlock)browserSession.FindName("Status")).Text == "이미 감상 중인 파일입니다.",
                 "T17 selecting the current ItemId is a no-op in the active viewing session");
             var beforeBrowserExit = browserSession.Current;
             var tokenBeforeBrowserExit = browserSession.Coordinator.View.ActiveToken;
@@ -227,6 +304,8 @@ internal static class Program
             browserSession.Closed += (_, _) => browserSessionClosed = true;
             browserSession.Close();
             await Wait(() => browserSessionClosed);
+            using (var archive = File.Open(comicPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                Check(archive.Length > 0, "T17 comic handle released after closing the viewing window");
             // No current visit means LeaveAsync completes synchronously; Close must still run
             // after the original Closing event has unwound (one X, including NoCandidates).
             foreach (bool noCandidates in new[] { false, true })
@@ -252,7 +331,250 @@ internal static class Program
             }
 
         }
-        finally { Directory.Delete(root,true); }
+        catch { failed = true; throw; }
+        finally
+        {
+            try { Directory.Delete(root, true); }
+            catch (Exception cleanup) when (failed) { Console.Error.WriteLine($"Additional cleanup failure: {cleanup}"); }
+        }
+    }
+    private static async Task VerifyStart(LibraryDatabase db, string root, MediaItem comic, MediaItem video)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scans = new ScanCoordinator(db, collect: async (_, _, _, _, _) =>
+        {
+            entered.TrySetResult();
+            await release.Task;
+            return new([], [], []);
+        });
+        var deletions = new DeletionService(db, new DeletionJournal(Path.Combine(root, "journal")),
+            _ => throw new InvalidOperationException("Unexpected deletion"));
+        await deletions.InitializeAsync();
+        var main = new MainWindow(db, deletions, scans);
+        var picker = (ListBox)main.FindName("RandomCategories");
+        var start = (Button)main.FindName("RandomStart");
+        var browser = (LibraryBrowserView)main.FindName("LibraryBrowser");
+        var library = (LibraryBrowserViewModel)browser.DataContext;
+        T RowControl<T>(Category category) where T : FrameworkElement
+        {
+            var container = (ListBoxItem)picker.ItemContainerGenerator.ContainerFromItem(category);
+            var presenter = (ContentPresenter)System.Windows.Media.VisualTreeHelper.GetChild(container, 0);
+            var row = (DockPanel)System.Windows.Media.VisualTreeHelper.GetChild(presenter, 0);
+            return row.Children.OfType<T>().Single();
+        }
+        static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        static bool Ready(ViewingWindow view) => ((FrameworkElement)view.FindName("SessionControls")).IsEnabled;
+        static string Status(ViewingWindow view) => ((TextBlock)view.FindName("Status")).Text;
+        try
+        {
+            main.Show();
+            await Wait(() => library.VisibleItems.Any(row => row.Item.Id == comic.Id));
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            _ = main.Dispatcher.BeginInvoke(new Action(() => Click((Button)main.FindName("ViewingSettings"))));
+            await Wait(() => main.Viewing is { } settings && Ready(settings) && Status(settings).Length != 0);
+            var options = main.Viewing!;
+            var days = (TextBox)options.FindName("Days");
+            var saveOptions = (Button)options.FindName("SaveOptions");
+            Check(options.Owner == main && days.IsVisible && options.Current is null && options.Coordinator.View.Pending is null,
+                "W3 settings open before playback with no visit");
+            options.Width = options.MinWidth;
+            options.Height = options.MinHeight;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(saveOptions.TranslatePoint(new Point(saveOptions.ActualWidth, 0), options).X <= options.ActualWidth &&
+                !((Button)options.FindName("RetryButton")).IsVisible && !((Button)options.FindName("CancelButton")).IsVisible,
+                "W3 minimum width fits settings with idle recovery actions hidden");
+            var original = db.GetSettings();
+            days.Text = "-1";
+            Click(saveOptions);
+            await Wait(() => Ready(options));
+            Check(db.GetSettings() == original && days.Text == original.HistoryExclusionDays.ToString(),
+                "W3 invalid settings preserve the previous value");
+            days.Text = "12";
+            Click(saveOptions);
+            await Wait(() => Ready(options));
+            Check(db.GetSettings().HistoryExclusionDays == 12 && options.Coordinator.View.Pending is null,
+                "W3 existing settings persist without starting a session");
+            ClickOn(options, "‹ 라이브러리");
+            await Wait(() => main.Viewing is null);
+            db.SaveSettings(original);
+            var comicCategory = picker.Items.Cast<Category>().Single(c => c.Id == comic.CategoryId);
+            var videoCategory = picker.Items.Cast<Category>().Single(c => c.Id == video.CategoryId);
+            Click(RowControl<Button>(videoCategory));
+            await Wait(() => library.VisibleItems.Any(row => row.Item.Id == video.Id));
+            Check(!start.IsEnabled && picker.SelectedItems.Count == 0, "W1 browsing does not select random categories");
+            var comicCheck = RowControl<CheckBox>(comicCategory);
+            Check(comicCheck.Focus() && RowControl<Button>(comicCategory).Focus(), "W2 check and browse are separate keyboard targets");
+            comicCheck.IsChecked = true;
+            RowControl<CheckBox>(videoCategory).IsChecked = true;
+            Check(start.IsEnabled && library.SelectedCategory == videoCategory, "W1 multi-selection preserves browsing");
+            var search = (TextBox)browser.FindName("Search");
+            search.Text = "no-match";
+            Check(library.VisibleItems.Count == 0 && library.StatusMessage.Contains("검색") &&
+                ((TextBlock)main.FindName("PickedCount")).Text.Contains("2개"), "W2 search empty state preserves both checks");
+            search.Text = "";
+            library.SelectedFavoriteFilter = library.FavoriteFilters.Single(f => f.Value == true);
+            Check(library.VisibleItems.Count == 0 && picker.SelectedItems.Count == 2, "W2 filters do not change random targets");
+            library.SelectedFavoriteFilter = library.FavoriteFilters[0];
+            Click((Button)browser.FindName("ManageFolders"));
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var editor = (CategoryEditorView)main.FindName("CategoryEditor");
+            var scroll = (ScrollViewer)editor.FindName("EditorScroll");
+            var save = (Button)editor.FindName("SaveSource");
+            var scanButton = (Button)editor.FindName("Scan");
+            Check(((CategoryEditorViewModel)editor.DataContext).SelectedCategory?.Id == video.CategoryId &&
+                save.TranslatePoint(new Point(0, save.ActualHeight), scroll).Y <= scroll.ActualHeight &&
+                scanButton.IsVisible && scanButton.Focus(), "W2 960x640 folder management exposes save and scan");
+            main.Width = main.MinWidth;
+            main.Height = main.MinHeight;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            scroll.ScrollToEnd();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var policy = (Button)editor.FindName("SavePolicy");
+            Check(scroll.ScrollableHeight > 0 && policy.TranslatePoint(new Point(0, policy.ActualHeight), scroll).Y <= scroll.ActualHeight + 1 &&
+                scanButton.TranslatePoint(new Point(0, scanButton.ActualHeight), main).Y <= main.ActualHeight,
+                "W2 minimum window scrolls to refresh policy while scan stays visible");
+            Click((Button)main.FindName("BackToLibrary"));
+            await Wait(() => browser.IsVisible);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(picker.SelectedItems.Count == 2 && library.SelectedCategory?.Id == video.CategoryId &&
+                ((Button)main.FindName("Recovery")).IsVisible && search.IsKeyboardFocused,
+                "W2 return restores valid checks, browsing, search focus and recovery access");
+            // Make the first draw deterministic without changing the two selected categories.
+            db.SetRandomExcluded(video.Id, true);
+            var scan = scans.ScanCategoryAsync(comic.CategoryId);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Click(start);
+            picker.SelectedItems.Remove(comicCategory);
+            Click(start);
+            Check(main.Viewing is null, "W1 waits for outstanding scan IO");
+            var scanWait = (TextBlock)main.FindName("ScanWait");
+            Check(scanWait.IsVisible, "W2 shows the wait message during a scan");
+            release.SetResult();
+            await scan;
+            await Wait(() => main.Viewing is { } v && v.Current is not null && Ready(v));
+            var view = main.Viewing!;
+            var panel = (System.Windows.Controls.Primitives.ToggleButton)view.FindName("Options");
+            Check(((TextBlock)view.FindName("FileTitle")).Text == Path.GetFileName(comic.Path)
+                && panel.IsChecked == false && ((CheckBox)view.FindName("Suppressed")).IsVisible &&
+                !((CheckBox)view.FindName("Excluded")).IsVisible, "W3 file header separates visit suppression from permanent exclusion");
+            panel.IsChecked = true;
+            Check(((CheckBox)view.FindName("Excluded")).IsVisible && ((TextBox)view.FindName("Days")).IsVisible,
+                "W3 settings and permanent exclusion are accessible during playback");
+            panel.IsChecked = false;
+            var pending = view.Coordinator.View.Pending;
+            Check(pending?.Origin == VisitOrigin.Random && pending.ItemId == comic.Id &&
+                view.Coordinator.View.Selected.SetEquals([comic.CategoryId, video.CategoryId]) &&
+                ((ListBox)view.FindName("Categories")).SelectedItems.Count == 2,
+                "W1 uses the click-time snapshot and mirrors both categories");
+            view.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(main.Viewing == view && view.Coordinator.View.Pending == pending && db.GetHistory(comic.Id).Count == 0,
+                "W1 duplicate click and Loaded do not replace Pending");
+            Check((await scans.ScanCategoryAsync(comic.CategoryId)).Status == LibraryScanStatus.Cancelled,
+                "W1 modal retains scan exclusion");
+            await view.RequestCloseAsync();
+            await Wait(() => main.Viewing is null);
+            Check(!scanWait.IsVisible, "W2 clears the wait message after viewing");
+            Check(db.GetHistory(comic.Id).Single().VisitId == pending!.VisitId, "W1 single commit on leave");
+
+            Click(RowControl<Button>(comicCategory));
+            await Wait(() => browser.IsLoaded && library.VisibleItems.Any(row => row.Item.Id == comic.Id));
+            ((ListBox)browser.FindName("FileList")).SelectedItem = library.VisibleItems.Single(row => row.Item.Id == comic.Id);
+            var manual = (Button)browser.FindName("ManualOpenButton");
+            await Wait(() => manual.IsEnabled);
+            _ = main.Dispatcher.BeginInvoke(new Action(() => Click(manual)));
+            await Wait(() => main.Viewing is { } v && v.Current is not null && Ready(v));
+            view = main.Viewing!;
+            Check(view.Coordinator.View.Pending?.Origin == VisitOrigin.Manual &&
+                view.Coordinator.View.Selected.Count == 0 && view.Current!.Item.Id == comic.Id,
+                "W1 manual open ignores random selection and recent history");
+            await view.RequestCloseAsync();
+            await Wait(() => main.Viewing is null);
+
+            var empty = new ViewingWindow(db, initialCategoryIds: [video.CategoryId]);
+            empty.Show();
+            await Wait(() => Ready(empty) && Status(empty).Length > 0);
+            Check(Status(empty).Contains("후보가 없습니다") && empty.Coordinator.View.Pending is null,
+                "W1 exhausted selection does not widen the draw or create a visit");
+            await empty.RequestCloseAsync();
+
+            bool rejected = false;
+            try { _ = new ViewingWindow(db, initialManualItemId: comic.Id, initialCategoryIds: [comic.CategoryId]); }
+            catch (ArgumentException) { rejected = true; }
+            Check(rejected, "W1 rejects simultaneous random and manual requests");
+
+            Click((Button)browser.FindName("ManageFolders"));
+            db.SaveCategory(videoCategory with { IsEnabled = false });
+            Click((Button)main.FindName("BackToLibrary"));
+            await Wait(() => browser.IsVisible);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var disabled = picker.Items.Cast<Category>().Single(c => c.Id == video.CategoryId);
+            Check(!RowControl<CheckBox>(disabled).IsEnabled && RowControl<Button>(disabled).IsEnabled &&
+                picker.SelectedItems.Count == 0 && !start.IsEnabled, "W2 disabled category remains browsable but leaves the draw");
+            var requested = new[] { comic.CategoryId, video.CategoryId };
+            var invalid = new ViewingWindow(db, initialCategoryIds: requested);
+            requested[1] = comic.CategoryId;
+            invalid.Show();
+            await Wait(() => Ready(invalid) && Status(invalid).Length > 0);
+            Check(invalid.Coordinator.View.Pending is null && Status(invalid).Contains("활성 분류"),
+                "W1 never silently narrows an invalid selection");
+            await invalid.RequestCloseAsync();
+
+            db.SaveSettings(new(0));
+            PreparedVideo.SetPrivacyMuted(true);
+            var hidden = new ViewingWindow(db, initialCategoryIds: [comic.CategoryId]);
+            hidden.Show();
+            await Wait(() => Ready(hidden) && Status(hidden).Length > 0);
+            PreparedVideo.SetPrivacyMuted(false);
+            hidden.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(hidden.Coordinator.View.Pending is null && Status(hidden).Contains("숨김"),
+                "W1 restore does not restart a hidden request");
+            await hidden.RequestCloseAsync();
+
+            var delayed = new ViewingAccess(db, accessible: (_, token) => Task.Delay(TimeSpan.FromSeconds(5), token));
+            var waiting = new ViewingWindow(db, initialManualItemId: comic.Id, access: delayed);
+            try
+            {
+                waiting.Show();
+                var cancel = (Button)waiting.FindName("CancelButton");
+                await Wait(() => cancel.IsVisible && waiting.Coordinator.PreparingToken is not null);
+                Click(cancel);
+                await Wait(() => Ready(waiting));
+                Check(!cancel.IsVisible && Status(waiting).Contains("취소") && waiting.Coordinator.View.Pending is null,
+                    "W3 cancellation during delayed file access clears the action and creates no visit");
+            }
+            finally { await waiting.RequestCloseAsync(); }
+
+            var exiting = new ViewingWindow(db, initialCategoryIds: [comic.CategoryId]);
+            exiting.BeginApplicationClosing();
+            exiting.Show();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(exiting.Coordinator.View.Pending is null, "W1 closing blocks initial navigation");
+            await exiting.RequestCloseAsync();
+
+            using var connection = new Microsoft.Data.Sqlite.SqliteConnection(
+                $"Data Source={Path.Combine(root, "library.db")};Pooling=False");
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM AppSettings";
+            command.ExecuteNonQuery();
+            var failed = new ViewingWindow(db, initialCategoryIds: [comic.CategoryId]);
+            failed.Show();
+            await Wait(() => Ready(failed) && Status(failed).Length > 0);
+            Check(failed.Coordinator.View.Pending is null && ((ListBox)failed.FindName("Categories")).Items.Count == 0,
+                "W1 settings failure stops before selecting or navigating");
+            await failed.RequestCloseAsync();
+        }
+        finally
+        {
+            release.TrySetResult();
+            PreparedVideo.SetPrivacyMuted(false);
+            if (main.Viewing is { } open) await open.RequestCloseAsync();
+            await main.StopScanningAsync();
+            main.Close();
+        }
     }
     private static void ClickOn(ViewingWindow window, string label) => Descendants(window).OfType<Button>()
         .Single(button => Equals(button.Content, label)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

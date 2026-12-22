@@ -23,7 +23,6 @@ public partial class ViewingWindow : Window
 {
     private readonly LibraryDatabase database;
     private readonly DeletionService? deletions;
-    private Guid? initialManualItemId;
     public SessionCoordinator Coordinator { get; }
     public ViewingMedia? Current { get; private set; }
     private readonly DispatcherTimer timer;
@@ -37,6 +36,7 @@ public partial class ViewingWindow : Window
     private LibraryBrowserViewModel? libraryBrowser;
     public string? CloseError { get; private set; }
     private bool busy, allowClose, closing, seeking, refreshing, fullscreen, fullscreenControlsVisible = true;
+    private Point lastFullscreenPointer;
     private bool imeComposing;
     private int modalInputDepth;
     private DateTime lastCheckpoint = DateTime.UtcNow;
@@ -44,13 +44,17 @@ public partial class ViewingWindow : Window
     private SessionToken? savedToken;
     private WindowState previousState;
 
-    public ViewingWindow(LibraryDatabase database, DeletionService? deletions = null, Guid? initialManualItemId = null, ViewingAccess? access = null)
+    public ViewingWindow(LibraryDatabase database, DeletionService? deletions = null, Guid? initialManualItemId = null,
+        ViewingAccess? access = null, IReadOnlyCollection<Guid>? initialCategoryIds = null)
     {
+        if (initialManualItemId.HasValue && initialCategoryIds is not null)
+            throw new ArgumentException("수동 열기와 랜덤 감상을 동시에 시작할 수 없습니다.");
+        var requested = initialCategoryIds?.ToHashSet();
         this.database = database;
         viewingAccess = access;
         this.deletions = deletions;
-        this.initialManualItemId = initialManualItemId;
         InitializeComponent();
+        Options.IsChecked = initialManualItemId is null && requested is null;
         Coordinator = new(database, new ViewingMediaPreparer(VideoSurface, OnMediaActivated, Released), access: access);
         fullscreenControlsTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
         { Interval = TimeSpan.FromSeconds(3) };
@@ -61,25 +65,45 @@ public partial class ViewingWindow : Window
         Deactivated += (_, _) => imeComposing = false;
         timer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background,
             async (_, _) => await Tick(), Dispatcher);
-        Loaded += async (_, _) =>
+        Loaded += LoadInitialSelection;
+        async void LoadInitialSelection(object sender, RoutedEventArgs e)
         {
+            Loaded -= LoadInitialSelection;
+            bool hiddenAtLoad = PreparedVideo.PrivacyMuted;
             await Run(async () =>
             {
-                Categories.ItemsSource = (await Task.Run(database.GetCategories)).Where(c => c.IsEnabled).ToArray();
                 var settings = await Task.Run(database.GetSettings);
+                var active = (await Task.Run(database.GetCategories)).Where(c => c.IsEnabled).ToArray();
+                Categories.ItemsSource = active;
                 Days.Text = settings.HistoryExclusionDays.ToString();
                 ResumeModeBox.SelectedIndex = settings.ResumeMode == ResumeMode.Resume ? 0 : 1;
+                if (initialManualItemId is null && requested is null)
+                {
+                    Status.Text = "분류를 선택해 랜덤 감상을 시작하거나 라이브러리에서 파일을 여세요.";
+                    return;
+                }
+                if (closing || exitRequested || applicationClosing) return;
+                if (hiddenAtLoad || PreparedVideo.PrivacyMuted)
+                {
+                    Status.Text = "숨김 상태에서 감상 시작을 취소했습니다. 복원 후 다시 선택하세요.";
+                    return;
+                }
+                if (initialManualItemId is { } itemId)
+                {
+                    await Navigate(() => Coordinator.OpenManualAsync(Guid.NewGuid(), itemId));
+                    return;
+                }
+                if (requested is null) return;
+                var selected = active.Where(c => requested.Contains(c.Id)).ToArray();
+                if (selected.Length == 0 || selected.Length != requested.Count)
+                {
+                    Status.Text = "감상할 수 없는 분류가 있습니다. 활성 분류를 다시 선택하세요.";
+                    return;
+                }
+                foreach (var category in selected) Categories.SelectedItems.Add(category);
+                await Navigate(() => Coordinator.StartRandomAsync(Guid.NewGuid(), requested));
             }, whileHidden: true);
-            if (initialManualItemId is not { } itemId) return;
-            initialManualItemId = null;
-            if (exitRequested) return;
-            if (PreparedVideo.PrivacyMuted)
-            {
-                Status.Text = "숨김 상태에서 시작한 수동 감상 열기를 취소했습니다. 다시 감상하려면 복원 후 선택하세요.";
-                return;
-            }
-            await Run(() => Navigate(() => Coordinator.OpenManualAsync(Guid.NewGuid(), itemId)));
-        };
+        }
         Closed += (_, _) => { timer.Stop(); fullscreenControlsTimer.Stop(); };
         timer.Start();
     }
@@ -93,20 +117,51 @@ public partial class ViewingWindow : Window
         Volume.Value = 70; Muted.IsChecked = false; Rate.SelectedIndex = 1;
         saved = null; savedToken = null;
         ExternalSubtitles.ItemsSource = null; AudioTracks.ItemsSource = null; SubtitleTracks.ItemsSource = null;
-        Title = $"감상 — {Path.GetFileName(media.Item.Path)}";
+        Favorite.IsChecked = media.Item.IsFavorite;
+        Excluded.IsChecked = media.Item.IsRandomExcluded;
+        FileTitle.Text = Path.GetFileName(media.Item.Path);
+        FileTitle.ToolTip = media.Item.Path;
+        Title = $"감상 — {FileTitle.Text}";
+        TimeText.Text = string.Empty;
     }
     private void Released(ViewingMedia media)
     {
         if (!ReferenceEquals(Current, media)) return;
         Current = null; ComicSurface.Content = null;
+        FileTitle.Text = "감상할 파일을 선택하세요";
+        FileTitle.ToolTip = null;
+        Title = "랜덤 감상";
+        Favorite.IsChecked = Suppressed.IsChecked = Excluded.IsChecked = false;
         ApplyFullscreenControlsVisibility();
     }
+    private async void ReturnToLibrary(object sender, RoutedEventArgs e) => await RequestCloseAsync();
+
+    private void ShowStatus(string message, string? detail = null)
+    {
+        if (detail is null && (message.Length > 110 || message.Contains('\n')))
+        {
+            detail = message;
+            string first = message.Split('\n', 2)[0].Trim();
+            message = first.Length is > 0 and <= 110 ? first : "요청을 처리하지 못했습니다. 상세 내용을 확인하세요.";
+        }
+        ShowDetail.IsChecked = false;
+        Detail.ScrollToHome();
+        Detail.Text = detail ?? string.Empty;
+        ShowDetail.Visibility = string.IsNullOrEmpty(detail) ? Visibility.Collapsed : Visibility.Visible;
+        Status.Text = message;
+    }
+
     private void Controls()
     {
         DeleteButton.IsEnabled = !applicationClosing && !busy && !closing && !exitRequested && Current is not null && deletions is not null
             && !database.IsDeletionBlocked(Current.Item.PathKey);
         RecoveryButton.IsEnabled = !busy && !closing && !exitRequested && deletions?.Pending.Count > 0;
         bool failed = Coordinator.View.Phase == SessionPhase.SaveFailed;
+        Favorite.IsEnabled = Suppressed.IsEnabled = Excluded.IsEnabled = Current is not null;
+        RecoveryButton.Visibility = deletions?.Pending.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RetryButton.Visibility = ResumeButton.Visibility = failed ? Visibility.Visible : Visibility.Collapsed;
+        if (!busy) CancelButton.Visibility = Visibility.Collapsed;
+        if (failed && !fullscreenControlsVisible) ShowFullscreenControls();
         SessionControls.IsEnabled = SettingsControls.IsEnabled = !applicationClosing && !busy && !closing && !exitRequested && !failed;
         VideoControls.IsEnabled = !applicationClosing && !busy && !closing && !exitRequested && !failed;
         if (Current?.ComicContent is { } comic) comic.IsEnabled = !applicationClosing && !busy && !closing && !exitRequested && !failed;
@@ -123,7 +178,7 @@ public partial class ViewingWindow : Window
         async Task Execute()
         {
             try { if (Current is { } media) await media.WhenIdleAsync(); await action(); }
-            catch (Exception ex) { Status.Text = ex.Message; }
+            catch (Exception ex) { ShowStatus(ex.Message); }
             finally { busy = false; Controls(); completion.SetResult(); }
         }
         await Execute();
@@ -131,7 +186,8 @@ public partial class ViewingWindow : Window
     private async Task Navigate(Func<Task<SessionResult>> action, bool recovery = false)
     {
         var before = Current;
-        Status.Text = "감상 전환 준비 중… 준비 중에는 ‘준비 취소’를 사용할 수 있습니다.";
+        ShowStatus("감상할 파일을 준비하고 있습니다…");
+        ShowFullscreenControls();
         // Let WPF render the pending state before entering native preparation calls.
         await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
         if (closing || exitRequested || (applicationClosing && !recovery)) return;
@@ -140,19 +196,29 @@ public partial class ViewingWindow : Window
             Status.Text = "숨김 중에는 감상을 열 수 없습니다.";
             return;
         }
-        var result = await action();
-        Status.Text = result.Error ?? result.Status switch
+        var navigation = action();
+        UpdateCancelButton();
+        var result = await navigation;
+        CancelButton.Visibility = Visibility.Collapsed;
+        string message = result.Status switch
         {
             SessionStatus.Completed => "감상 준비 완료",
+            SessionStatus.NoOp => "이미 감상 중인 파일입니다.",
             SessionStatus.NoCandidates => "조건에 맞는 후보가 없습니다. 분류와 제외 기간을 확인하세요.",
             SessionStatus.NoPrevious => "이전 항목이 없습니다.",
             SessionStatus.SelectionRequired => "분류를 선택하세요.",
             SessionStatus.SaveFailed => "저장하지 못했습니다. 재시도하거나 저장 취소 후 감상으로 복귀하세요.",
+            SessionStatus.CommitUnknown when deletions?.Pending.Count > 0 => "미해결 삭제가 있습니다. 삭제 복구를 확인하세요.",
             SessionStatus.CommitUnknown => "저장 결과를 확인할 수 없습니다. 현재 방문을 보존합니다. 재시도하세요.",
-            SessionStatus.Cancelled => "준비를 취소했습니다. 기존 감상을 유지합니다.",
+            SessionStatus.Cancelled => Current is null ? "준비를 취소했습니다." : "준비를 취소했습니다. 기존 감상을 유지합니다.",
             SessionStatus.SessionLimit => "세션 한도에 도달했습니다. 새 랜덤 감상을 시작하세요.",
+            SessionStatus.Failed => "감상 요청을 처리하지 못했습니다.",
             _ => result.Status.ToString()
         };
+        if (result.Status is SessionStatus.SaveFailed or SessionStatus.CommitUnknown)
+            ShowStatus(message, result.Error);
+        else
+            ShowStatus(result.Error ?? message);
         if (Current is { } current)
         {
             var item = (await Task.Run(() => database.GetItems(current.Item.CategoryId))).Single(i => i.Id == current.Item.Id);
@@ -160,8 +226,8 @@ public partial class ViewingWindow : Window
             Suppressed.IsChecked = Coordinator.View.Pending?.SuppressHistory == true;
             if (!applicationClosing && !ReferenceEquals(before, current) && current.Video is not null)
             {
-                Status.Text += "\n" + current.Video.Notice;
-                if (current.Video.RestoredCompleted) Status.Text += "재생 완료 위치입니다. 재생을 누르면 처음부터 시작합니다.";
+                if (!string.IsNullOrWhiteSpace(current.Video.Notice)) Status.Text += "\n" + current.Video.Notice;
+                if (current.Video.RestoredCompleted) Status.Text += " 재생 완료 위치입니다. 재생을 누르면 처음부터 시작합니다.";
                 try
                 {
                     var candidates = await Task.Run(() => ExternalSubtitleService.Discover(current.Item.Path));
@@ -171,7 +237,7 @@ public partial class ViewingWindow : Window
                     refreshing = false;
                     if (candidates.Count > 0) await Subtitle(candidates[0].Path);
                 }
-                catch (Exception ex) { Status.Text += "\n자막 검색 실패: " + ex.Message; }
+                catch (Exception ex) { ShowStatus("자막을 검색하지 못했습니다. 영상 재생은 유지합니다.", ex.Message); }
                 RefreshTracks(this, new RoutedEventArgs());
             }
         }
@@ -185,11 +251,11 @@ public partial class ViewingWindow : Window
         try { confirmed = dialog.ShowDialog(); }
         finally { modalInputDepth--; }
         if (confirmed != true || dialog.Selection is not { } mode || closing || exitRequested) return;
-        Status.Text = "삭제 중… 결과와 저널 저장이 끝날 때까지 기다려 주세요.";
+        ShowStatus("삭제 중… 결과와 저널 저장이 끝날 때까지 기다려 주세요.");
         await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
         if (closing || exitRequested) return;
         var result = await Coordinator.DeleteCurrentAsync(Guid.NewGuid(), deletions, mode);
-        Status.Text = result.Error ?? result.Status.ToString();
+        ShowStatus(result.Error ?? "삭제 결과를 확인하세요.");
         Suppressed.IsChecked = Coordinator.View.Pending?.SuppressHistory == true;
         if (Current?.Video is { } video)
         {
@@ -203,7 +269,7 @@ public partial class ViewingWindow : Window
         modalInputDepth++;
         try { await DeletionDialogs.RecoverAsync(deletions, this, Coordinator); }
         finally { modalInputDepth--; }
-        Status.Text = deletions.Pending.Count == 0 ? "삭제 복구 처리를 완료했습니다." : "미해결 삭제 경로의 격리를 유지합니다.";
+        ShowStatus(deletions.Pending.Count == 0 ? "삭제 복구 처리를 완료했습니다." : "미해결 삭제 경로의 격리를 유지합니다.");
         Suppressed.IsChecked = Coordinator.View.Pending?.SuppressHistory == true;
     }, recovery: true);
     private async void Start(object s, RoutedEventArgs e) => await Run(() => Navigate(() => Coordinator.StartRandomAsync(Guid.NewGuid(), Categories.SelectedItems.Cast<Category>().Select(c => c.Id))));
@@ -305,7 +371,7 @@ public partial class ViewingWindow : Window
             if (!int.TryParse(Days.Text, out int days)) throw new ArgumentException("제외 기간은 0~36500일 정수로 입력하세요.");
             var settings = new AppSettings(days, ResumeModeBox.SelectedIndex == 0 ? ResumeMode.Resume : ResumeMode.FromStart);
             settings.Validate(); await Task.Run(() => database.SaveSettings(settings));
-            Status.Text = "설정을 저장했습니다. 다음 열기부터 적용합니다.";
+            ShowStatus("설정을 저장했습니다. 다음 열기부터 적용합니다.");
         }
         finally
         {
@@ -322,8 +388,15 @@ public partial class ViewingWindow : Window
         await Task.Run(() => database.SaveProgress(token.ItemId, progress, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
         saved = progress; savedToken = token;
     }
+    private void UpdateCancelButton()
+    {
+        CancelButton.Visibility = !closing && !exitRequested && Coordinator.PreparingToken is not null
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private async Task Tick()
     {
+        if (busy) UpdateCancelButton();
         if (applicationClosing || busy || closing || exitRequested || Coordinator.View.Phase != SessionPhase.Active) return;
         try
         {
@@ -331,12 +404,13 @@ public partial class ViewingWindow : Window
             {
                 var snapshot = video.Snapshot(Current.VideoVisit);
                 if (!seeking) { Position.Maximum = Math.Max(1, snapshot.DurationMs); Position.Value = snapshot.Progress.VideoPositionMs!.Value; }
+                if (snapshot.Error is { } error && Status.Text != error) ShowStatus(error, string.Join("\n", video.Diagnostics.TakeLast(24)));
                 TimeText.Text = $"{TimeSpan.FromMilliseconds(snapshot.Progress.VideoPositionMs!.Value):hh\\:mm\\:ss} / {TimeSpan.FromMilliseconds(snapshot.DurationMs):hh\\:mm\\:ss}  {snapshot.State}";
             }
             if (DateTime.UtcNow - lastCheckpoint >= TimeSpan.FromSeconds(5))
             { lastCheckpoint = DateTime.UtcNow; await Run(CheckpointAsync, whileHidden: true); }
         }
-        catch (Exception ex) { Status.Text = ex.Message; }
+        catch (Exception ex) { ShowStatus(ex.Message); }
     }
     private async Task VideoCommand(Func<PreparedVideo, VideoVisit, Task> action, bool checkpoint = false)
     {
@@ -376,7 +450,8 @@ public partial class ViewingWindow : Window
         var result = await video.LoadExternalSubtitleAsync(current.VideoVisit,path);
         if (applicationClosing || closing || exitRequested || Current != current
             || (ticket is not null && !viewingAccess!.IsCurrent(ticket))) return;
-        Status.Text += result.Success ? "\n자막: " + Path.GetFileName(path) : "\n자막 실패 (영상 유지): " + result.Error;
+        if (result.Success) ShowStatus("자막: " + Path.GetFileName(path));
+        else ShowStatus("자막을 열지 못했습니다. 영상 재생은 유지합니다.", result.Error);
         RefreshTracks(this,new RoutedEventArgs());
     }
     private async void ExternalChanged(object s, SelectionChangedEventArgs e) { if (!refreshing && ExternalSubtitles.SelectedItem is ExternalSubtitleCandidate c) await Run(() => Subtitle(c.Path)); }
@@ -398,7 +473,15 @@ public partial class ViewingWindow : Window
         SetFullscreen(!fullscreen);
     }
 
-    private void OnPreviewMouseActivity(object sender, MouseEventArgs e) => ShowFullscreenControls();
+    private void OnPreviewMouseActivity(object sender, MouseEventArgs e)
+    {
+        if (!fullscreen) return;
+        // Changing the hit target during layout can send MouseMove at the same position.
+        Point position = e.GetPosition(this);
+        if (position == lastFullscreenPointer) return;
+        lastFullscreenPointer = position;
+        ShowFullscreenControls();
+    }
     private void OnPreviewMouseActivity(object sender, MouseButtonEventArgs e) => ShowFullscreenControls();
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
@@ -575,7 +658,7 @@ public partial class ViewingWindow : Window
             WindowState = WindowState.Normal;
             WindowStyle = WindowStyle.None;
             WindowState = WindowState.Maximized;
-            LayoutRoot.Margin = new Thickness(0);
+            lastFullscreenPointer = Mouse.GetPosition(this);
             fullscreen = true;
             fullscreenControlsVisible = true;
             ApplyFullscreenControlsVisibility();
@@ -587,7 +670,6 @@ public partial class ViewingWindow : Window
             fullscreenControlsTimer.Stop();
             WindowState = WindowState.Normal;
             WindowStyle = WindowStyle.SingleBorderWindow;
-            LayoutRoot.Margin = new Thickness(8);
             WindowState = previousState;
             fullscreen = false;
             fullscreenControlsVisible = true;
@@ -607,7 +689,7 @@ public partial class ViewingWindow : Window
     private void HideFullscreenControls()
     {
         if (!fullscreen || !fullscreenControlsVisible) return;
-        if (!IsEnabled || PreparedVideo.PrivacyMuted
+        if (!IsEnabled || PreparedVideo.PrivacyMuted || Coordinator.PreparingToken is not null || Coordinator.View.Phase == SessionPhase.SaveFailed
             || IsShortcutInputControl(Keyboard.FocusedElement as DependencyObject))
         {
             fullscreenControlsTimer.Stop();
@@ -615,6 +697,7 @@ public partial class ViewingWindow : Window
             return;
         }
         Keyboard.Focus(this);
+        lastFullscreenPointer = Mouse.GetPosition(this);
         fullscreenControlsVisible = false;
         ApplyFullscreenControlsVisibility();
     }
@@ -622,7 +705,7 @@ public partial class ViewingWindow : Window
     private void ApplyFullscreenControlsVisibility()
     {
         bool visible = !fullscreen || fullscreenControlsVisible;
-        TopChrome.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        TopChrome.Visibility = BottomChrome.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         VideoControls.Visibility = Current?.Video is null || !visible ? Visibility.Collapsed : Visibility.Visible;
         Current?.SetFullscreenControlsVisible(visible);
     }
@@ -677,7 +760,8 @@ public partial class ViewingWindow : Window
         {
             closeAfterRetry = Coordinator.View.Phase == SessionPhase.SaveFailed;
             CloseError = ex.Message;
-            Status.Text = "종료하지 않았습니다. " + ex.Message;
+            ShowStatus("종료하지 않았습니다. " + ex.Message);
+            ShowFullscreenControls();
             return false;
         }
         finally

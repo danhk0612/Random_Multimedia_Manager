@@ -151,42 +151,39 @@ public sealed partial class SessionCoordinator
     public Task<SessionResult> NextAsync(Guid commandId) => Command(commandId, async () =>
     {
         if (path is null) return new(SessionStatus.SelectionRequired);
-        var snapshot = await Task.Run(database.GetSessionSnapshot);
-        int index = path.FindNeighbor(1, Missing(snapshot));
-        if (index >= 0) return await Move(new(path, Find(snapshot, path.Slots[index].ItemId), VisitOrigin.Forward, index));
-        return await ChooseRandom(path, snapshot);
+        var (index, item, candidates) = await Task.Run(() => database.GetSessionNeighbor(path, 1));
+        return item is null ? await ChooseRandom(path, candidates)
+            : await Move(new(path, item, VisitOrigin.Forward, index));
     });
     public Task<SessionResult> PreviousAsync(Guid commandId) => Command(commandId, async () =>
     {
         if (path is null) return new(SessionStatus.NoPrevious);
-        var snapshot = await Task.Run(database.GetSessionSnapshot);
-        int index = path.FindNeighbor(-1, Missing(snapshot));
-        return index < 0 ? new(SessionStatus.NoPrevious)
-            : await Move(new(path, Find(snapshot, path.Slots[index].ItemId), VisitOrigin.Back, index));
+        var (index, item, _) = await Task.Run(() => database.GetSessionNeighbor(path, -1));
+        return item is null ? new(SessionStatus.NoPrevious)
+            : await Move(new(path, item, VisitOrigin.Back, index));
     });
     public Task<SessionResult> OpenManualAsync(Guid commandId, Guid itemId) => Command(commandId, async () =>
     {
         if (path?.Pending?.ItemId == itemId) return new(SessionStatus.NoOp);
         var destination = path ?? new SessionPath([]);
         if (!destination.CanInsert) return new(SessionStatus.SessionLimit);
-        var snapshot = await Task.Run(database.GetSessionSnapshot);
-        return await Move(new(destination, Find(snapshot, itemId), VisitOrigin.Manual));
+        var item = await Task.Run(() => database.GetSessionItem(itemId));
+        return await Move(new(destination, item, VisitOrigin.Manual));
     });
     private static MediaItem Find(CandidateSnapshot snapshot, Guid id) =>
         snapshot.Items.Single(i => i.Id == id);
-    private static HashSet<Guid> Missing(CandidateSnapshot snapshot) =>
-        snapshot.Items.Where(i => i.IsMissing).Select(i => i.Id).ToHashSet();
 
     private async Task<SessionResult> ChooseRandom(SessionPath destination, CandidateSnapshot? snapshot = null)
     {
-        if (destination.Selected.Count == 0) return new(SessionStatus.SelectionRequired);
+        var selected = destination.Selected;
+        if (selected.Count == 0) return new(SessionStatus.SelectionRequired);
         if (!destination.CanInsert) return new(SessionStatus.SessionLimit);
         long now = clock();
-        snapshot ??= await Task.Run(database.GetSessionSnapshot);
+        snapshot ??= await Task.Run(() => database.GetSessionSnapshot(selected));
         var settings = await Task.Run(database.GetSettings);
         var isolation = await Task.Run(() => database.GetDeletionIsolationSnapshot());
         if (isolation.GloballyBlocked) return new(SessionStatus.CommitUnknown, "삭제 복구 확인이 필요합니다.");
-        var candidates = CandidatePolicy.GetCandidates(snapshot, destination.Selected, destination.Seen,
+        var candidates = CandidatePolicy.GetCandidates(snapshot, selected, destination.Seen,
             quarantined.Concat(isolation.Paths).ToHashSet(), now, settings.HistoryExclusionDays);
         candidates = candidates.Where(i => !isolation.IsBlocked(i.PathKey)).ToArray();
         if (candidates.Count == 0) return new(SessionStatus.NoCandidates);
@@ -203,7 +200,7 @@ public sealed partial class SessionCoordinator
             }
             try
             {
-                var available = await access.AvailableSourcesAsync(snapshot.Sources.Where(s => destination.Selected.Contains(s.CategoryId)), opening.Token);
+                var available = await access.AvailableSourcesAsync(snapshot.Sources.Where(s => selected.Contains(s.CategoryId)), opening.Token);
                 candidates = candidates.Where(i => snapshot.Sources.Any(s => available.Contains(s.Id)
                     && s.CategoryId == i.CategoryId && CandidatePolicy.Includes(s, i.PathKey))).ToArray();
                 if (cancelled || exitRequested) return new(SessionStatus.Cancelled);
