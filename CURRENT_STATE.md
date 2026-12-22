@@ -1,5 +1,13 @@
 # 현재 구현 상태
 
+## 공개 범위 — 2026-12-22
+
+소스 전용 프리릴리스와 태그 `v0.1.0-preview.1`만 공개 대상으로 정했다. Windows ZIP은 로컬 검토와 기존 PR의 한시적 CI 보관에 한정하며 Release에 첨부하지 않는다. VideoLAN 문의는 무회신 상태이며 재발송하지 않는다.
+
+[PR #36](https://github.com/danhk0612/Random_Multimedia_Manager/pull/36)의 GitHub Actions 검사 9개가 모두 통과했다. Windows 통합 검사와 검토용 ZIP 검사를 포함한다. SDK·VLC가 없는 별도 PC 검증은 남아 있다.
+
+README의 라이브러리와 만화 감상 화면은 합성 데이터로 실제 WPF 창을 렌더링했다. 감상 화면 캡처(1184 × 762)에서 읽기 방향 선택란의 문구 끝이 잘렸다.
+
 ## P6 누적 안정성 및 성능 검증 — 2026-12-22
 
 `perf/p5-session-navigation` 누적 작업 트리에서 제품 코드·테스트·스키마·패키지 버전을 유지했다. P5 누적 diff를 임시 Git 인덱스에 적용하고 src·tests가 작업 트리와 같은지 확인한 뒤 별도 폴더로 꺼내 자동 회귀를 실행했다. 측정 프로그램과 합성 DB는 저장소 밖에서만 사용했다.
