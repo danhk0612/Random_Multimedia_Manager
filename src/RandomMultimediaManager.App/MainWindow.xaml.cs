@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.IO;
 using System.Windows;
+using RandomMultimediaManager.Core;
 
 namespace RandomMultimediaManager.App;
 
@@ -27,8 +28,16 @@ public partial class MainWindow : Window
         Scans = scans ?? new(database);
         deletions.ConfirmedGeneration = Scans.ConfirmedDeletionGeneration;
         InitializeComponent();
-        CategoryEditor.DataContext = new ViewModels.CategoryEditorViewModel(database, Scans);
-        LibraryBrowser.DataContext = new ViewModels.LibraryBrowserViewModel(database);
+        var editor = new ViewModels.CategoryEditorViewModel(database, Scans);
+        CategoryEditor.DataContext = editor;
+        var browser = new ViewModels.LibraryBrowserViewModel(database);
+        LibraryBrowser.DataContext = browser;
+        RandomCategories.ItemsSource = browser.Categories;
+        LibraryBrowser.CategoryPicker.Visibility = Visibility.Collapsed;
+        LibraryBrowser.CategoryHeading.Visibility = Visibility.Visible;
+        LibraryBrowser.ManageFolders.Visibility = Visibility.Visible;
+        LibraryBrowser.ManageFolders.Click += OpenManagement;
+        UpdateRecoveryNotice();
         LibraryBrowser.Scans = Scans;
         LibraryBrowser.Access = new Sessions.ViewingAccess(database, Scans.ConfirmedDeletionGeneration, () => Scans.IsClosing);
         LibraryBrowser.ManualOpenRequested += OpenManualItem;
@@ -87,26 +96,82 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void OpenViewing(object sender, RoutedEventArgs e) => await OpenViewingAsync(null);
-    private async void OpenManualItem(Guid itemId) => await OpenViewingAsync(itemId);
+    private void BrowseCategory(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: Category category })
+            LibraryBrowser.CategoryPicker.SelectedItem = category;
+    }
 
-    private async Task OpenViewingAsync(Guid? itemId)
+    private void OpenManagement(object sender, RoutedEventArgs e)
+    {
+        if (exitRequested || Scans.IsClosing || Lifecycle?.BlocksNewCommands == true) return;
+        if (sender == LibraryBrowser.ManageFolders && LibraryBrowser.CategoryPicker.SelectedItem is Category current)
+        {
+            var editor = (ViewModels.CategoryEditorViewModel)CategoryEditor.DataContext;
+            editor.SelectedCategory = editor.Categories.FirstOrDefault(c => c.Id == current.Id);
+        }
+        LibraryPane.Visibility = Visibility.Collapsed;
+        ManagementPane.Visibility = Visibility.Visible;
+        CategoryEditor.EditorScroll.ScrollToTop();
+        if (sender == LibraryBrowser.ManageFolders) CategoryEditor.SourcePath.Focus();
+        else CategoryEditor.NewCategory.Focus();
+    }
+
+    private async void CloseManagement(object sender, RoutedEventArgs e)
+    {
+        if (exitRequested || Scans.IsClosing || Lifecycle?.BlocksNewCommands == true) return;
+        var selected = RandomCategories.SelectedItems.Cast<Category>().Select(c => c.Id).ToHashSet();
+        var editor = (ViewModels.CategoryEditorViewModel)CategoryEditor.DataContext;
+        BackToLibrary.IsEnabled = false;
+        try
+        {
+            await LibraryBrowser.ReloadAsync(editor.SelectedCategory?.Id ?? (LibraryBrowser.CategoryPicker.SelectedItem as Category)?.Id);
+            if (exitRequested || Scans.IsClosing) return;
+            foreach (Category category in RandomCategories.Items)
+                if (category.IsEnabled && selected.Contains(category.Id)) RandomCategories.SelectedItems.Add(category);
+            ManagementPane.Visibility = Visibility.Collapsed;
+            LibraryPane.Visibility = Visibility.Visible;
+            LibraryBrowser.Search.Focus();
+        }
+        finally { BackToLibrary.IsEnabled = true; }
+    }
+
+    private void UpdateRecoveryNotice()
+        => RecoveryNotice.Visibility = deletions.Pending.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    private void RandomSelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        foreach (Category category in e.AddedItems)
+            if (!category.IsEnabled) RandomCategories.SelectedItems.Remove(category);
+        RandomStart.IsEnabled = RandomCategories.SelectedItems.Count > 0;
+    }
+
+    private async void OpenViewing(object sender, RoutedEventArgs e)
+    {
+        var ids = RandomCategories.SelectedItems.Cast<Category>().Select(c => c.Id).ToArray();
+        if (ids.Length > 0) await OpenViewingAsync(null, ids);
+    }
+    private async void OpenViewingSettings(object sender, RoutedEventArgs e) => await OpenViewingAsync(null, null);
+    private async void OpenManualItem(Guid itemId) => await OpenViewingAsync(itemId, null);
+
+    private async Task OpenViewingAsync(Guid? itemId, Guid[]? categoryIds)
     {
         if (exitRequested || Lifecycle?.BlocksNewCommands == true || Scans.IsClosing || enteringViewing) return;
         if (Viewing is not null) { Viewing.Activate(); return; }
         enteringViewing = true;
         try
         {
-            if (!Scans.Completion.IsCompleted) ShowLifecycleError("진행 중인 스캔 IO 완료를 기다리고 있습니다.");
+            if (!Scans.Completion.IsCompleted) ScanWait.Visibility = Visibility.Visible;
             using var admission = await Scans.EnterExclusiveAsync();
-            if (admission is null || exitRequested || Scans.IsClosing || Lifecycle?.BlocksNewCommands == true) return;
+            ScanWait.Visibility = Visibility.Collapsed;
+            if (admission is null || !IsVisible || exitRequested || Scans.IsClosing || Lifecycle?.BlocksNewCommands == true) return;
             Viewing = new Viewing.ViewingWindow(database, deletions, itemId,
-                new Sessions.ViewingAccess(database, Scans.ConfirmedDeletionGeneration, () => Scans.IsClosing)) { Owner = this };
+                new Sessions.ViewingAccess(database, Scans.ConfirmedDeletionGeneration, () => Scans.IsClosing), categoryIds) { Owner = this };
             try { Viewing.ShowDialog(); }
-            finally { Viewing = null; }
+            finally { Viewing = null; UpdateRecoveryNotice(); }
         }
         catch (Exception ex) { ShowLifecycleError(ex.Message); }
-        finally { enteringViewing = false; }
+        finally { ScanWait.Visibility = Visibility.Collapsed; enteringViewing = false; }
         if (!exitRequested && !Scans.IsClosing) await LibraryBrowser.RefreshAsync();
     }
 
@@ -175,6 +240,7 @@ public partial class MainWindow : Window
         recovery = Recover();
         try { await recovery; }
         catch (Exception ex) { ShowLifecycleError(ex.Message); }
+        finally { UpdateRecoveryNotice(); }
     }
     protected override void OnClosing(CancelEventArgs e)
     {

@@ -125,6 +125,7 @@ public sealed class AppLifecycle(MainWindow main, LibraryDatabase database, Dele
             if (deletions.GloballyBlocked || deletions.HasIncompleteSuccess)
                 throw new InvalidOperationException("삭제 복구 확인/재시도로 성공한 삭제의 DB·저널 정리를 완료하세요.");
             await main.CloseAuxiliaryWindowsAsync();
+            await Video.PreparedVideo.ShutdownRuntimeAsync();
             database.Dispose();
             removeTray();
             DisposePrivacy();

@@ -44,15 +44,15 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
 {
     private static readonly LibraryBooleanFilter[] favoriteFilters =
     [
-        new("전체", null), new("즐겨찾기", true), new("즐겨찾기 아님", false)
+        new("즐겨찾기 전체", null), new("즐겨찾기", true), new("즐겨찾기 아님", false)
     ];
     private static readonly LibraryBooleanFilter[] excludedFilters =
     [
-        new("전체", null), new("랜덤 제외", true), new("랜덤 포함", false)
+        new("랜덤 전체", null), new("랜덤 제외", true), new("랜덤 포함", false)
     ];
     private static readonly LibraryBooleanFilter[] historyFilters =
     [
-        new("전체", null), new("감상 기록 있음", true), new("감상 기록 없음", false)
+        new("감상 전체", null), new("감상 기록 있음", true), new("감상 기록 없음", false)
     ];
 
     private readonly LibraryDatabase database;
@@ -174,7 +174,7 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
             categoryItems.Clear();
             VisibleItems.Clear();
             SelectedItem = null;
-            StatusMessage = "분류를 선택하세요.";
+            StatusMessage = Categories.Count == 0 ? "등록된 분류가 없습니다." : "분류를 선택하세요.";
             return;
         }
 
@@ -182,13 +182,11 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
         StatusMessage = "파일 목록을 불러오는 중입니다.";
         try
         {
-            CandidateSnapshot snapshot = await Task.Run(database.GetSessionSnapshot);
+            var items = await Task.Run(() => database.GetLibraryItems(category.Id));
             if (exitRequested || requestVersion != loadVersion) return;
             categoryItems.Clear();
-            categoryItems.AddRange(snapshot.Items
-                .Where(item => item.CategoryId == category.Id)
-                .Select(item => new LibraryFileRow(item, category.Name,
-                    snapshot.LastViewed.TryGetValue(item.Id, out long viewedAt) ? viewedAt : null))
+            categoryItems.AddRange(items
+                .Select(row => new LibraryFileRow(row.Item, category.Name, row.LastViewedAtUtc))
                 .OrderBy(item => item.FileName, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(item => item.Item.Path, StringComparer.OrdinalIgnoreCase));
             ApplyFilters(preserveId);

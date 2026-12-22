@@ -38,6 +38,16 @@ internal static class T17LibraryBrowserVerification
             database.CommitVisit(new(Guid.NewGuid(), video.Id, 1000, VisitOrigin.Manual,
                 false, PlaybackProgress.Video(65_000)));
 
+            var switching = new LibraryBrowserViewModel(database) { SelectedCategory = videoCategory };
+            var firstRead = switching.LoadSelectedCategoryAsync();
+            switching.SelectedCategory = comicCategory;
+            bool staleRow = false;
+            switching.VisibleItems.CollectionChanged += (_, _) =>
+                staleRow |= switching.VisibleItems.Any(row => row.Item.CategoryId != comicCategory.Id);
+            await Task.WhenAll(firstRead, switching.LoadSelectedCategoryAsync());
+            Check(!staleRow && switching.VisibleItems.Single().Item.Id == comic.Id,
+                "P2 overlapping category loads publish only the current category");
+
             var viewModel = new LibraryBrowserViewModel(database);
             ProcessStartInfo? explorerStart = null;
             var delayedAccessStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

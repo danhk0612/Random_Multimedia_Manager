@@ -18,7 +18,12 @@ internal static class Program
             int code = 0;
             try { await RunAsync(surface); }
             catch (Exception ex) { Console.Error.WriteLine(ex); code = 1; }
-            finally { window.Close(); app.Shutdown(code); }
+            finally
+            {
+                await PreparedVideo.ShutdownRuntimeAsync();
+                window.Close();
+                app.Shutdown(code);
+            }
         };
         return app.Run(window);
     }

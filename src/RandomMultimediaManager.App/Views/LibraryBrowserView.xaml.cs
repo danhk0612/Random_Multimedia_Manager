@@ -30,13 +30,17 @@ public partial class LibraryBrowserView : UserControl
     public Task RefreshAsync() => DataContext is LibraryBrowserViewModel viewModel
         ? viewModel.RefreshAsync() : Task.CompletedTask;
 
-    private async void OnLoaded(object sender, RoutedEventArgs e)
+    private async void OnLoaded(object sender, RoutedEventArgs e) => await ReloadAsync();
+
+    internal async Task ReloadAsync(Guid? preferredCategory = null)
     {
         if (initializing || DataContext is not LibraryBrowserViewModel viewModel) return;
         initializing = true;
         try
         {
             await viewModel.LoadCategoriesAsync();
+            if (preferredCategory.HasValue && viewModel.Categories.FirstOrDefault(c => c.Id == preferredCategory) is { } category)
+                viewModel.SelectedCategory = category;
             await viewModel.LoadSelectedCategoryAsync();
         }
         finally { initializing = false; }
@@ -133,7 +137,7 @@ public partial class LibraryBrowserView : UserControl
     }
 
     private bool IsCurrentRequest(long request, LibraryBrowserViewModel viewModel, LibraryFileRow selected) =>
-        request == Volatile.Read(ref explorerRequest) && IsLoaded && DataContext == viewModel
+        request == Volatile.Read(ref explorerRequest) && IsLoaded && IsVisible && DataContext == viewModel
         && ReferenceEquals(viewModel.SelectedItem, selected)
         && Scans?.IsClosing != true;
 }

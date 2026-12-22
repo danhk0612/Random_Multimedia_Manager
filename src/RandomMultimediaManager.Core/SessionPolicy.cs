@@ -49,11 +49,12 @@ public sealed class SessionPath
     public PendingVisit? Pending { get; private set; }
     public SessionPath(IEnumerable<Guid> selectedCategories) => selected = selectedCategories.ToHashSet();
     public bool CanInsert => slots.Count < Limit && seen.Count < Limit;
-    public int FindNeighbor(int direction, IReadOnlySet<Guid> missing)
+    public int FindNeighbor(int direction, IReadOnlySet<Guid> missing) => FindNeighbor(direction, missing.Contains);
+    public int FindNeighbor(int direction, Func<Guid, bool> isMissing)
     {
         if (direction is not (-1 or 1)) throw new ArgumentOutOfRangeException(nameof(direction));
         for (int i = Cursor + direction; i >= 0 && i < slots.Count; i += direction)
-            if (!slots[i].Deleted && !missing.Contains(slots[i].ItemId)) return i;
+            if (!slots[i].Deleted && !isMissing(slots[i].ItemId)) return i;
         return -1;
     }
     public void Activate(MediaItem item, VisitOrigin origin, long now, int? existingIndex = null)

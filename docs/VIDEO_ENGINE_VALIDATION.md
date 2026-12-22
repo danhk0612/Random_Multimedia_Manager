@@ -42,7 +42,7 @@ net10.0-windows/PlatformTarget=x64를 유지한다. 4.x preview는 사용하지 
 
 `App/Video/PreparedVideo` 하나가 LibVLC, Media, MediaPlayer, VideoView/HWND를 소유한다.
 현재 미디어와 다음 준비 대상은 각각 독립 LibVLC 인스턴스를 갖는다. 준비 중인 엔진의
-음량 설정이 현재 엔진으로 전파되지 않게 한다. 검증 창은 현재 + 후보 최대 두 개만 보유한다.
+음량 설정이 현재 엔진으로 전파되지 않게 한다. 검증 창은 현재 + 후보 최대 두 개의 재생 엔진만 보유한다.
 T11도 이 상한과 직렬 호출을 유지해야 하며 별도 공통 인터페이스/세션 조정자는 만들지 않았다.
 
 - PrepareAsync 입력: VideoOperation(SessionId, OperationId, ItemId), 로컬 절대 경로,
@@ -72,6 +72,17 @@ T11도 이 상한과 직렬 호출을 유지해야 하며 별도 공통 인터�
   외부 로드 및 자동 선택 정책은 없다.
 
 ## 소유권과 해제
+
+B2에서 첫 네이티브 준비 시점에 프로세스당 LibVLC 인스턴스 하나를 추가한다.
+이 인스턴스는 오디오를 끄고 미디어·플레이어·HWND를 만들지 않는다. 방문 사이에 마지막
+인스턴스를 반복 해제할 때 생기는 핸들 증가를 줄이기 위해 감상 창을 닫아도 유지한다.
+저장 실패로 종료가 차단되면 그대로 사용한다. 앱과 테스트 호스트는 신규 준비를 막고
+현재·후보 작업과 창의 해제를 기다린 뒤 `PreparedVideo.ShutdownRuntimeAsync()`를 호출한다.
+
+`dotnet run --project tests/RandomMultimediaManager.Video.Tests -c Release --no-build -- --b2`는
+무음 MP4 복사본을 0/5999 ms에서 번갈아 100회 활성화·해제한다. 매회 화면 제거와 파일 단독
+열기를 검사한다. 첫 회와 매 5회 GC 후 핸들·전용 바이트·스레드를 기록하며 마지막 해제
+1.8초 후에도 기록한다. PASS는 기능 검사 결과다. 자원 추세는 동일 환경의 기준선과 비교한다.
 
 공개 API는 소유 WPF Dispatcher에서 직렬 호출한다. StopAsync/DisposeAsync가 진행 중일 때
 호출자는 해당 객체의 조작·snapshot을 호출하지 않는다. 검증 창은 busy로 차단한다.

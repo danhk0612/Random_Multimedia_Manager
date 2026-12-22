@@ -97,6 +97,8 @@ public partial class ComicViewerWindow : Window
     public FrameworkElement TakeSessionContent(PreparedComic comic, PlaybackProgress? progress)
     {
         OpenButton.Visibility = Visibility.Collapsed;
+        DockPanel.SetDock(Toolbar, Dock.Bottom);
+        StatusText.Text = "Ctrl+휠로 확대 · 드래그로 이동";
         _viewModel.Activate(comic, progress);
         var content = (FrameworkElement)Content;
         Content = null;

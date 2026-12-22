@@ -42,6 +42,44 @@ internal static class T15NativeVerification
             Check(ReferenceEquals(first, second), "duplicate exit shares task");
             Check(await first && f.Exits == 1 && f.Removals == 1, "one DB/tray/exit completion");
         });
+        await Scenario("B2 video runtime lifetime", async f =>
+        {
+            static object? Anchor() => typeof(PreparedVideo).GetField("runtimeAnchor",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null);
+            Check(Anchor() is null, "B2 no runtime after prior shutdown");
+            string root = Path.GetDirectoryName(f.DbPath)!;
+            var file = new FileInfo(Path.Combine(root, "video.mp4"));
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "silent.mp4"), file.FullName);
+            var category = new Category(Guid.NewGuid(), "video", MediaType.Video);
+            f.Db.SaveCategory(category);
+            f.Db.AddSource(new(Guid.NewGuid(), category.Id, root, root.ToUpperInvariant()));
+            var video = new MediaItem(Guid.NewGuid(), category.Id, MediaType.Video, file.FullName,
+                file.FullName.ToUpperInvariant(), file.Length, file.LastWriteTimeUtc.Ticks);
+            f.Db.ApplyObservedItems([video], []);
+            var view = await f.OpenViewing();
+            Check(Anchor() is null, "B2 opening the empty viewer does not load LibVLC");
+            Check((await view.Coordinator.OpenManualAsync(Guid.NewGuid(), video.Id)).Status == SessionStatus.Completed,
+                "B2 first video opens");
+            var anchor = Anchor();
+            Check(anchor is not null && await view.RequestCloseAsync(), "B2 viewer closes after video");
+            await Wait(() => f.Main.Viewing is null);
+            using (File.Open(file.FullName, FileMode.Open, FileAccess.Read, FileShare.None)) { }
+            Check(ReferenceEquals(anchor, Anchor()), "B2 anchor survives viewer close without retaining the file");
+            view = await f.OpenViewing();
+            Check((await view.Coordinator.OpenManualAsync(Guid.NewGuid(), video.Id)).Status == SessionStatus.Completed
+                && ReferenceEquals(anchor, Anchor()), "B2 another viewer reuses the same anchor");
+            f.Sql("CREATE TRIGGER b2_fail BEFORE INSERT ON VisitCommit BEGIN SELECT RAISE(ABORT, 'injected'); END;");
+            Check(!await f.Lifecycle.ExitAsync() && f.Lifecycle.State == LifecycleState.ExitBlocked
+                && ReferenceEquals(anchor, Anchor()), "B2 failed save preserves the runtime for recovery");
+            f.Lifecycle.Restore();
+            f.Sql("DROP TRIGGER b2_fail;");
+            Check((await view.Coordinator.ResumeAfterSaveFailureAsync(Guid.NewGuid())).Status == SessionStatus.Completed,
+                "B2 video resumes after save rollback");
+            var exit = f.Lifecycle.ExitAsync();
+            Check(ReferenceEquals(exit, f.Lifecycle.ExitAsync()) && await exit && f.Exits == 1 && Anchor() is null,
+                "B2 duplicate exit drains the viewer and releases the anchor once");
+            using var unlocked = File.Open(file.FullName, FileMode.Open, FileAccess.Read, FileShare.None);
+        });
         await Scenario("active comic normal close", async f =>
         {
             var view = await f.OpenViewing();
@@ -504,7 +542,7 @@ internal static class T15NativeVerification
         catch (Exception ex) { Console.Error.WriteLine("SCENARIO FAILURE " + name + "\n" + ex); throw; }
         Console.WriteLine("PASS T15 scenario " + name);
     }
-    private sealed class FaultJournal(string path) : DeletionJournal(path)
+    internal sealed class FaultJournal(string path) : DeletionJournal(path)
     {
         public bool FailRemove;
         public override void Remove(string path) { if (FailRemove) throw new IOException("injected cleanup failure"); base.Remove(path); }
@@ -576,8 +614,9 @@ internal static class T15NativeVerification
         }
         public async Task<RandomMultimediaManager.App.Viewing.ViewingWindow> OpenViewing()
         {
-            _ = Main.Dispatcher.BeginInvoke(new Action(() => Main.GetType().GetMethod("OpenViewing",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(Main, [Main, new RoutedEventArgs()])));
+            // Lifecycle scenarios require an empty modal before they create their own visit.
+            _ = Main.Dispatcher.BeginInvoke(new Action(() => Main.GetType().GetMethod("OpenViewingAsync",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(Main, [null, null])));
             await Wait(() => Main.Viewing is not null && ((ListBox)Main.Viewing.FindName("Categories")).Items.Count != 0
                 && ((FrameworkElement)Main.Viewing.FindName("SessionControls")).IsEnabled);
             return Main.Viewing!;

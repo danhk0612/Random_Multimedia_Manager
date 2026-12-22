@@ -83,7 +83,7 @@ T12와의 병렬 경계는 삭제 계약을 변경하지 않는다. T12 통합 �
 
 ## T15 구현 연결
 
-`ViewingWindow.RequestCloseAsync`는 UI 명령과 SessionCoordinator 실행 작업을 기다린 뒤 Leave 결과와 해제 오류를 확인한다. AppLifecycle은 스캔/삭제 복구·보조 창의 비동기 해제까지 기다린 후 DB/트레이/WPF 순서로 종료한다. 저장 실패와 현재 경로 Unknown, 전역 손상 격리, 미완료 성공 삭제는 ExitBlocked로 보존한다. T15 일반 종료에는 즉시 숨김·음소거 단계가 없다. 최소 기본값만 제공하며 옵션 저장/UI와 전역 키는 이번에 추가하지 않는다. 검증/제약은 docs/T15_LIFECYCLE_VALIDATION.md를 따른다.
+`ViewingWindow.RequestCloseAsync`는 UI 명령과 SessionCoordinator 실행 작업을 기다린 뒤 Leave 결과와 해제 오류를 확인한다. AppLifecycle은 스캔/삭제 복구·보조 창의 비동기 해제까지 기다린 후 [LibVLC 수명 유지용 인스턴스](docs/VIDEO_ENGINE_VALIDATION.md) → DB → 트레이 → WPF 순서로 종료한다. 저장 실패와 현재 경로 Unknown, 전역 손상 격리, 미완료 성공 삭제는 ExitBlocked로 보존한다. T15 일반 종료에는 즉시 숨김·음소거 단계가 없다. 최소 기본값만 제공하며 옵션 저장/UI와 전역 키는 이번에 추가하지 않는다. 검증/제약은 docs/T15_LIFECYCLE_VALIDATION.md를 따른다.
 
 ## T16 구현 연결
 
@@ -91,7 +91,11 @@ T12와의 병렬 경계는 삭제 계약을 변경하지 않는다. T12 통합 �
 
 ## T17 구현 연결
 
-`LibraryBrowserViewModel`은 기존 분류별 파일 snapshot과 저장 진행 위치를 읽어 표시한다. 파일명 검색, 즐겨찾기/랜덤 제외/감상 상태 필터는 조회 조건일 뿐 영속 상태를 바꾸지 않으며, 디스크 재스캔이나 미디어 디코딩을 시작하지 않는다. 파일 정보는 기존 인덱스·방문·진행 데이터만 사용한다. Explorer 위치 열기는 한글/공백 경로를 단일 `/select,<path>` 인수로 전달하고, 현재 경로 부재가 확인되면 실행하지 않는다.
+`LibraryBrowserViewModel`은 `LibraryDatabase.GetLibraryItems`에서 선택한 분류의 모든 항목과 항목별 최신 감상 시각을 단일 SQL 문의 읽기 스냅샷으로 가져온다. 진행 위치는 선택한 항목에 대해 별도 조회한다. 랜덤 시작과 새 후보 조회는 DB 분류 순서를 유지하며 선택 분류의 소스·항목·최신 감상 시각을 한 읽기 트랜잭션에서 가져온다. 전체 분류를 선택하면 기존 전체 조회를 사용한다.
+
+수동 열기는 `GetSessionItem`으로 ID 한 건을 읽는다. 이전·앞으로 이동에서는 `SessionPath.FindNeighbor`가 선택 분류와 무관하게 경로 순서대로 삭제 슬롯을 건너뛴다. `GetSessionNeighbor`는 이동할 항목을 찾을 때까지 ID로 조회하고 같은 읽기 트랜잭션에서 확인한 누락 ID만 재사용한다. Forward가 소진되면 같은 스냅샷으로 새 랜덤 후보 자료를 읽는다. 미디어 준비 전에 트랜잭션을 닫으며 격리·접근 검사와 삭제 복구용 전체 조회를 유지한다.
+
+라이브러리의 파일명 검색, 즐겨찾기/랜덤 제외/감상 상태 필터는 조회 조건일 뿐 영속 상태를 바꾸지 않으며, 디스크 재스캔이나 미디어 디코딩을 시작하지 않는다. 파일 정보는 기존 인덱스·방문·진행 데이터만 사용한다. Explorer 위치 열기는 한글/공백 경로를 단일 `/select,<path>` 인수로 전달하고, 현재 경로 부재가 확인되면 실행하지 않는다.
 
 메인 라이브러리에서 연 항목과 ViewingWindow 안에서 연 항목 모두 기존 `Run`/`Navigate` 및 `SessionCoordinator.OpenManualAsync` 경계를 통과한다. 기존 same-ItemId no-op, Forward 보존, 정상 Leave 기록, 최근 감상·제외된 항목 수동 진입 정책을 그대로 따른다. 라이브러리 비동기 읽기는 창 닫기/빠른 종료에서 대기하고 닫힌 화면의 늦은 갱신을 막는다. 데이터 스키마·공통 모델/세션·저장/삭제/숨김/종료 계약은 변경하지 않는다. 자동/수동 검증 경계는 docs/T17_LIBRARY_BROWSER_VALIDATION.md를 따른다.
 
