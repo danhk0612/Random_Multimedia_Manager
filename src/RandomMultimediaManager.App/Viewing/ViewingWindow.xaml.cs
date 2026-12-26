@@ -22,6 +22,7 @@ namespace RandomMultimediaManager.App.Viewing;
 public partial class ViewingWindow : Window
 {
     private readonly LibraryDatabase database;
+    private readonly WindowsPath? randomFolder;
     private readonly DeletionService? deletions;
     public SessionCoordinator Coordinator { get; }
     public ViewingMedia? Current { get; private set; }
@@ -36,6 +37,7 @@ public partial class ViewingWindow : Window
     private LibraryBrowserViewModel? libraryBrowser;
     public string? CloseError { get; private set; }
     private bool busy, allowClose, closing, seeking, refreshing, fullscreen, fullscreenControlsVisible = true;
+    private bool updatingPosition;
     private Point lastFullscreenPointer;
     private bool imeComposing;
     private int modalInputDepth;
@@ -46,7 +48,14 @@ public partial class ViewingWindow : Window
 
     public ViewingWindow(LibraryDatabase database, DeletionService? deletions = null, Guid? initialManualItemId = null,
         ViewingAccess? access = null, IReadOnlyCollection<Guid>? initialCategoryIds = null)
+        : this(database, deletions, initialManualItemId, access, initialCategoryIds, null) { }
+
+    internal ViewingWindow(LibraryDatabase database, DeletionService? deletions, Guid? initialManualItemId,
+        ViewingAccess? access, IReadOnlyCollection<Guid>? initialCategoryIds, WindowsPath? folder)
     {
+        if (folder is not null && initialCategoryIds is null)
+            throw new ArgumentException("폴더 감상에는 등록된 분류가 필요합니다.");
+        randomFolder = folder;
         if (initialManualItemId.HasValue && initialCategoryIds is not null)
             throw new ArgumentException("수동 열기와 랜덤 감상을 동시에 시작할 수 없습니다.");
         var requested = initialCategoryIds?.ToHashSet();
@@ -54,6 +63,12 @@ public partial class ViewingWindow : Window
         viewingAccess = access;
         this.deletions = deletions;
         InitializeComponent();
+        if (randomFolder is not null)
+        {
+            FolderScope.Visibility = Visibility.Visible;
+            FolderScope.Text = $"랜덤 범위  ·  {randomFolder.Path}";
+            FolderScope.ToolTip = randomFolder.Path;
+        }
         Options.IsChecked = initialManualItemId is null && requested is null;
         Coordinator = new(database, new ViewingMediaPreparer(VideoSurface, OnMediaActivated, Released), access: access);
         fullscreenControlsTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
@@ -73,7 +88,8 @@ public partial class ViewingWindow : Window
             await Run(async () =>
             {
                 var settings = await Task.Run(database.GetSettings);
-                var active = (await Task.Run(database.GetCategories)).Where(c => c.IsEnabled).ToArray();
+                var active = (await Task.Run(() => randomFolder is null
+                    ? database.GetCategories() : database.GetFolderCategories(randomFolder))).Where(c => c.IsEnabled).ToArray();
                 Categories.ItemsSource = active;
                 Days.Text = settings.HistoryExclusionDays.ToString();
                 ResumeModeBox.SelectedIndex = settings.ResumeMode == ResumeMode.Resume ? 0 : 1;
@@ -101,7 +117,7 @@ public partial class ViewingWindow : Window
                     return;
                 }
                 foreach (var category in selected) Categories.SelectedItems.Add(category);
-                await Navigate(() => Coordinator.StartRandomAsync(Guid.NewGuid(), requested));
+                await Navigate(() => StartSelectedAsync(requested));
             }, whileHidden: true);
         }
         Closed += (_, _) => { timer.Stop(); fullscreenControlsTimer.Stop(); };
@@ -202,8 +218,9 @@ public partial class ViewingWindow : Window
         CancelButton.Visibility = Visibility.Collapsed;
         string message = result.Status switch
         {
-            SessionStatus.Completed => "감상 준비 완료",
+            SessionStatus.Completed => string.Empty,
             SessionStatus.NoOp => "이미 감상 중인 파일입니다.",
+            SessionStatus.NoCandidates when randomFolder is not null => "이 폴더에 조건에 맞는 후보가 없습니다. 폴더 스캔과 랜덤 제외, 최근 감상 기간을 확인하세요.",
             SessionStatus.NoCandidates => "조건에 맞는 후보가 없습니다. 분류와 제외 기간을 확인하세요.",
             SessionStatus.NoPrevious => "이전 항목이 없습니다.",
             SessionStatus.SelectionRequired => "분류를 선택하세요.",
@@ -226,8 +243,8 @@ public partial class ViewingWindow : Window
             Suppressed.IsChecked = Coordinator.View.Pending?.SuppressHistory == true;
             if (!applicationClosing && !ReferenceEquals(before, current) && current.Video is not null)
             {
-                if (!string.IsNullOrWhiteSpace(current.Video.Notice)) Status.Text += "\n" + current.Video.Notice;
-                if (current.Video.RestoredCompleted) Status.Text += " 재생 완료 위치입니다. 재생을 누르면 처음부터 시작합니다.";
+                if (!string.IsNullOrWhiteSpace(current.Video.Notice)) Status.Text = (Status.Text + "\n" + current.Video.Notice).Trim();
+                if (current.Video.RestoredCompleted) Status.Text = (Status.Text + " 재생 완료 위치입니다. 재생을 누르면 처음부터 시작합니다.").Trim();
                 try
                 {
                     var candidates = await Task.Run(() => ExternalSubtitleService.Discover(current.Item.Path));
@@ -272,7 +289,12 @@ public partial class ViewingWindow : Window
         ShowStatus(deletions.Pending.Count == 0 ? "삭제 복구 처리를 완료했습니다." : "미해결 삭제 경로의 격리를 유지합니다.");
         Suppressed.IsChecked = Coordinator.View.Pending?.SuppressHistory == true;
     }, recovery: true);
-    private async void Start(object s, RoutedEventArgs e) => await Run(() => Navigate(() => Coordinator.StartRandomAsync(Guid.NewGuid(), Categories.SelectedItems.Cast<Category>().Select(c => c.Id))));
+    private Task<SessionResult> StartSelectedAsync(IEnumerable<Guid> ids)
+        => randomFolder is null ? Coordinator.StartRandomAsync(Guid.NewGuid(), ids)
+            : Coordinator.StartFolderAsync(Guid.NewGuid(), ids, randomFolder);
+
+    private async void Start(object s, RoutedEventArgs e) => await Run(() =>
+        Navigate(() => StartSelectedAsync(Categories.SelectedItems.Cast<Category>().Select(c => c.Id))));
     private async void BrowseLibrary(object s, RoutedEventArgs e) => await Run(async () =>
     {
         var viewModel = new LibraryBrowserViewModel(database);
@@ -403,9 +425,30 @@ public partial class ViewingWindow : Window
             if (Current?.Video is { } video)
             {
                 var snapshot = video.Snapshot(Current.VideoVisit);
-                if (!seeking) { Position.Maximum = Math.Max(1, snapshot.DurationMs); Position.Value = snapshot.Progress.VideoPositionMs!.Value; }
+                if (!seeking)
+                {
+                    // A playback tick must not turn a programmatic slider update into another seek.
+                    updatingPosition = true;
+                    try
+                    {
+                        Position.Maximum = Math.Max(1, snapshot.DurationMs);
+                        Position.Value = snapshot.Progress.VideoPositionMs!.Value;
+                        Position.IsEnabled = snapshot.Seekable;
+                    }
+                    finally { updatingPosition = false; }
+                }
                 if (snapshot.Error is { } error && Status.Text != error) ShowStatus(error, string.Join("\n", video.Diagnostics.TakeLast(24)));
-                TimeText.Text = $"{TimeSpan.FromMilliseconds(snapshot.Progress.VideoPositionMs!.Value):hh\\:mm\\:ss} / {TimeSpan.FromMilliseconds(snapshot.DurationMs):hh\\:mm\\:ss}  {snapshot.State}";
+                string state = snapshot.State switch
+                {
+                    VLCState.Playing => "재생 중",
+                    VLCState.Paused => "일시정지",
+                    VLCState.Stopped => "정지",
+                    VLCState.Ended => "재생 완료",
+                    VLCState.Buffering => "버퍼링 중",
+                    VLCState.Error => "재생 오류",
+                    _ => "준비 중"
+                };
+                TimeText.Text = $"{TimeSpan.FromMilliseconds(snapshot.Progress.VideoPositionMs!.Value):hh\\:mm\\:ss} / {TimeSpan.FromMilliseconds(snapshot.DurationMs):hh\\:mm\\:ss}  {state}";
             }
             if (DateTime.UtcNow - lastCheckpoint >= TimeSpan.FromSeconds(5))
             { lastCheckpoint = DateTime.UtcNow; await Run(CheckpointAsync, whileHidden: true); }
@@ -465,8 +508,21 @@ public partial class ViewingWindow : Window
         if (selected == true && !closing && !exitRequested) await Subtitle(dialog.FileName);
     });
     private async void DisableSubtitles(object s, RoutedEventArgs e) => await VideoAction((v,t) => v.DisableSubtitles(t));
-    private void BeginSeek(object s, MouseButtonEventArgs e) => seeking = true;
-    private async void EndSeek(object s, MouseButtonEventArgs e) { await VideoCommand(async (v,t) => { await v.SeekAsync(t,(long)Position.Value); }); seeking = false; }
+    private void BeginSeek(object sender, DragStartedEventArgs e) => seeking = true;
+    private async void EndSeek(object sender, DragCompletedEventArgs e)
+    {
+        seeking = false;
+        if (!e.Canceled && CanAcceptVideoInput) await SeekToPositionAsync(Position.Value);
+    }
+    private async void PositionChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        // Slider keyboard commands and track clicks commit immediately. Thumb drags commit on release.
+        if (!updatingPosition && !seeking && Coordinator is not null && CanAcceptVideoInput)
+            await SeekToPositionAsync(e.NewValue);
+    }
+    private Task SeekToPositionAsync(double milliseconds) =>
+        VideoCommand((video, visit) => video.SeekAsync(visit, (long)milliseconds));
+
     private void Fullscreen(object s, RoutedEventArgs e)
     {
         if (!CanAcceptSessionInput) return;

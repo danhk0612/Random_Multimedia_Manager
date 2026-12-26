@@ -28,6 +28,8 @@ internal static class Program
             int code = 0;
             try
             {
+                if (args is [] or ["--folders"]) await FolderWorkflowVerification.Run();
+                if (args is ["--folders"]) return;
                 bool b1 = args is ["--b1"];
                 if (!b1) await Verify(surface, false, w1: true);
                 if (args is ["--w1"]) return;
@@ -395,7 +397,7 @@ internal static class Program
             await Wait(() => Ready(options));
             Check(db.GetSettings().HistoryExclusionDays == 12 && options.Coordinator.View.Pending is null,
                 "W3 existing settings persist without starting a session");
-            ClickOn(options, "‹ 라이브러리");
+            ClickOn(options, "‹ 목록으로 돌아가기");
             await Wait(() => main.Viewing is null);
             db.SaveSettings(original);
             var comicCategory = picker.Items.Cast<Category>().Single(c => c.Id == comic.CategoryId);
@@ -612,7 +614,7 @@ internal static class Program
             catch (Exception ex) { completion.SetException(ex); }
         };
         timer.Start();
-        ClickOn(host, "라이브러리에서 열기");
+        ClickOn(host, "다른 파일 열기…");
         await completion.Task;
         await Wait(() => !Application.Current.Windows.OfType<Window>()
                 .Any(window => window.Title == "라이브러리에서 파일 선택")
@@ -636,7 +638,7 @@ internal static class Program
             catch (Exception ex) { completion.SetException(ex); }
         };
         timer.Start();
-        ClickOn(host, "라이브러리에서 열기");
+        ClickOn(host, "다른 파일 열기…");
         await completion.Task;
         await Wait(() => !Application.Current.Windows.OfType<Window>()
                 .Any(window => window.Title == "라이브러리에서 파일 선택")

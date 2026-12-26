@@ -131,12 +131,18 @@ public sealed partial class SessionCoordinator
     }
     private SessionPhase RestingPhase => path?.Pending is null ? SessionPhase.Empty : SessionPhase.Active;
 
-    public Task<SessionResult> StartRandomAsync(Guid commandId, IEnumerable<Guid> categories)
+    public Task<SessionResult> StartRandomAsync(Guid commandId, IEnumerable<Guid> categories) =>
+        StartRandomAsync(commandId, categories, null);
+
+    public Task<SessionResult> StartFolderAsync(Guid commandId, IEnumerable<Guid> categories, WindowsPath folder) =>
+        StartRandomAsync(commandId, categories, folder ?? throw new ArgumentNullException(nameof(folder)));
+
+    private Task<SessionResult> StartRandomAsync(Guid commandId, IEnumerable<Guid> categories, WindowsPath? folder)
     {
         var selection = categories.ToHashSet();
         return Command(commandId, async () =>
         {
-            var destination = new SessionPath(selection);
+            var destination = new SessionPath(selection, folder);
             var previousFailures = failedOpens.ToArray();
             var previousSession = failureSession;
             try { return await ChooseRandom(destination); }
@@ -179,7 +185,7 @@ public sealed partial class SessionCoordinator
         if (selected.Count == 0) return new(SessionStatus.SelectionRequired);
         if (!destination.CanInsert) return new(SessionStatus.SessionLimit);
         long now = clock();
-        snapshot ??= await Task.Run(() => database.GetSessionSnapshot(selected));
+        snapshot ??= await Task.Run(() => database.GetSessionSnapshot(selected, destination.RandomFolder));
         var settings = await Task.Run(database.GetSettings);
         var isolation = await Task.Run(() => database.GetDeletionIsolationSnapshot());
         if (isolation.GloballyBlocked) return new(SessionStatus.CommitUnknown, "삭제 복구 확인이 필요합니다.");

@@ -1,20 +1,29 @@
 # Random Multimedia Manager — Windows 검토 패키지
 
-공개 Release가 아닌 T18 PR 검토용 패키지다. Windows x64용이며 폴더 전체가 필요하다.
+이 문서는 로컬 검토와 T18 PR 검사에 쓰는 Windows x64 패키지용이다. GitHub의 소스 전용 프리릴리스에는 Windows 실행 파일이 없다.
 
 ## 실행
 
 1. ZIP을 쓰기 가능한 로컬 폴더에 **전부 압축 해제**한다. ZIP 안에서 바로 실행하지 않는다.
 2. `RandomMultimediaManager.App.exe`를 실행한다. .NET Desktop Runtime과 libVLC를 포함하도록 구성했으므로 SDK 또는 별도 VLC 설치를 전제로 하지 않는다. 깨끗한 Windows 10/11 PC에서의 실제 확인은 검증 문서를 따른다.
-3. 분류를 만들고 만화/영상 유형을 고른 뒤 소스 폴더를 등록한다. 수동 스캔 후 분류에서 랜덤 보기를 실행한다. 만화는 ZIP/CBZ, 영상은 포함된 libVLC가 처리하는 형식이다. 라이브러리 목록에서도 파일을 선택해 감상할 수 있다.
+3. **폴더 추가…**를 누르거나 폴더 하나를 창에 끌어다 놓는다. 만화(ZIP·CBZ) 또는 영상과 분류 이름, 하위 폴더 설정을 확인하고 **등록하고 스캔**을 누른다. 기존 분류에 폴더를 추가할 수도 있다. 분류 이름을 누르면 목록이 열리고, 체크한 분류는 하단의 **랜덤 감상**에 사용된다. 파일을 직접 열려면 더블클릭하거나 Enter를 누른다.
 4. 즐겨찾기·랜덤 제외·이번 기록 제외는 서로 다른 동작이다. 정상 감상에서 벗어나면 기록을 저장하며, 이번 기록 제외는 과거 기록을 지우지 않는다. 삭제는 확인창에서 휴지통/명시적 영구삭제/취소를 선택한다.
 5. 메인 창 X는 트레이로 숨긴다. `종료` 버튼 또는 트레이 종료로 정상 종료한다. `Ctrl+Shift+H`는 모두 숨기기/복원, `Ctrl+Shift+Q`는 빠른 정상 종료다. 키 충돌/트레이 실패 시 화면의 안내를 확인한다. 감상 단축키는 저장소 `docs/SHORTCUTS_AND_TRAY.md`를 따른다.
+
+## 폴더에서 바로 감상하기
+
+- 파일을 우클릭하거나 Shift+F10을 누른 뒤 **이 폴더에서 랜덤 감상**을 선택하면 현재 분류에서 그 파일이 있는 폴더로 범위를 좁힌다.
+- **도구 → 폴더에서 랜덤 감상…**에서 폴더를 직접 선택할 수 있다. **도구 → 탐색기 우클릭 메뉴…**에서 추가를 승인하면 현재 Windows 계정의 탐색기에서 폴더나 폴더 안 빈 곳을 우클릭해 시작할 수 있다. Windows 11에서는 **더 많은 옵션 표시**도 확인한다.
+- 탐색기와 도구에서 선택한 폴더는 연결된 활성 분류의 기존 목록과 기록을 사용한다. 처음 연결하는 폴더는 **등록하고 랜덤 감상**을 눌러야 저장된다. 확인하기 전에 뒤로 가면 등록하지 않는다. 등록 이후 스캔이 중단된 경우에는 다시 시도할 수 있다.
+- 같은 계정과 세션에서 다시 실행하면 기존 앱이 요청을 받는다. 모두 숨김 중에는 먼저 복원한다. 탐색기 메뉴를 해제할 때도 같은 도구 메뉴를 사용한다.
 
 ## 데이터와 교체
 
 DB는 `%LOCALAPPDATA%\RandomMultimediaManager\library.db`, 삭제 복구 저널은 같은 폴더의 `delete-journal`에 저장한다. 현재 세션/Pending은 메모리이며 재시작 복원 대상이 아니다. 실행 폴더를 바꾸어도 같은 Windows 계정의 데이터 위치는 같다. 다른 사용자/관리자 계정은 데이터와 매핑 드라이브가 다를 수 있다.
 
-업데이트 시 앱을 **정상 종료한 뒤** 새 ZIP을 새 폴더에 전부 풀고 새 exe를 실행한다. exe 하나만 교체하거나 서로 다른 버전의 DLL/plugins를 섞지 않는다. 기존 실행 폴더 제거가 LocalAppData 데이터를 제거하지는 않는다. DB와 삭제 저널을 임의로 삭제·부분 교체하지 않는다. migration 후 이전 버전으로 되돌리는 것은 보장하지 않는다. 자동 업데이트/설치 관리자/백업 기능은 없다.
+탐색기 메뉴를 켰다면 앱을 옮기거나 지우기 전에 해제한다. 이미 옮겼다면 새 경로에서 앱을 열어 **도구 → 탐색기 우클릭 메뉴…**로 다시 연결한다.
+
+업데이트 시 이전 버전을 **정상 종료한 뒤** 새 ZIP을 새 폴더에 전부 풀고 새 exe를 실행한다. exe 하나만 교체하거나 서로 다른 버전의 DLL/plugins를 섞지 않는다. 기존 실행 폴더 제거가 LocalAppData 데이터를 제거하지는 않는다. DB와 삭제 저널을 임의로 삭제·부분 교체하지 않는다. migration 후 이전 버전으로 되돌리는 것은 보장하지 않는다. 자동 업데이트/설치 관리자/백업 기능은 없다.
 
 ## 지원 범위와 제한
 
@@ -26,10 +35,10 @@ DB는 `%LOCALAPPDATA%\RandomMultimediaManager\library.db`, 삭제 복구 저널�
 - 기존 사용자 수동 미검증/승인 생략은 유지한다. AVI 음성 조사 보류, 실제 하드웨어/청취/물리 단축키·Explorer·로그오프 미검증도 포함한다. VSR은 없다.
 
 실사용 점검표: 저장소 `docs/T18A_6_INTEGRATION_VALIDATION.md`. 패키지 결과: `docs/T18_DISTRIBUTION_VALIDATION.md`.
-`build-info.json`은 소스 SHA와 빌드 설정, `files.json`은 파일별 SHA256, ZIP 옆 `.sha256`은 ZIP SHA256이다. 앱 자체 라이선스와 재배포 최종 검토가 남아 있다. 고지 파일은 `THIRD_PARTY_NOTICES.md`, `dependency-notices`를 확인한다.
+`build-info.json`은 소스 SHA와 빌드 설정, `files.json`은 파일별 SHA256, ZIP 옆 `.sha256`은 ZIP SHA256이다. 제3자 바이너리의 대응 소스와 재배포 자료 검토가 남아 있다. 고지 파일은 `THIRD_PARTY_NOTICES.md`, `dependency-notices`를 확인한다.
 
 ## 라이선스·소스
 
 동봉 LICENSE는 자체 코드·작성 문서의 MIT 라이선스다. 전체 ZIP과 제3자 DLL/plugins를 MIT로 재표시하지 않는다. THIRD_PARTY_NOTICES.md, licenses/, dependency-notices/의 원문 조건을 함께 확인한다. 라이브러리 수정·교체 및 그 변경을 디버깅하기 위한 reverse engineering을 금지하는 추가 EULA는 두지 않는다.
 
-동일 commit의 `RandomMultimediaManager-source-review-<sha>.zip`은 **미완성 검토용 sidecar**다. status.json은 전체 대응 소스 미완료·공개 승인 false를 표시한다. 일반 upstream 링크나 이 sidecar만으로 조건 충족을 선언하지 않는다. 공개 전 정확한 linked contrib/patches/toolchain과 파일별 고지 검토를 완료하고 완전한 소스를 바이너리와 같은 배포 위치에서 제공해야 한다.
+CI의 `RandomMultimediaManager-source-review-<sha>.zip`은 제3자 자료를 검토하는 **미완성 검토용 파일**이다. GitHub에서 제공하는 프로젝트 소스 압축 파일과 별개다. status.json은 전체 대응 소스 미완료·공개 승인 false를 표시한다. 일반 upstream 링크나 이 파일만으로 조건 충족을 선언하지 않는다. 공개 전 정확한 linked contrib/patches/toolchain과 파일별 고지 검토를 완료하고 완전한 소스를 바이너리와 같은 배포 위치에서 제공해야 한다.

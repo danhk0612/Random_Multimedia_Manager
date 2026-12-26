@@ -46,8 +46,14 @@ public sealed class SessionPath
     public IReadOnlyList<SessionSlot> Slots => slots.AsReadOnly();
     public IReadOnlySet<Guid> Seen => new HashSet<Guid>(seen);
     public IReadOnlySet<Guid> Selected => new HashSet<Guid>(selected);
+    public WindowsPath? RandomFolder { get; }
     public PendingVisit? Pending { get; private set; }
-    public SessionPath(IEnumerable<Guid> selectedCategories) => selected = selectedCategories.ToHashSet();
+    public SessionPath(IEnumerable<Guid> selectedCategories) : this(selectedCategories, null) { }
+    public SessionPath(IEnumerable<Guid> selectedCategories, WindowsPath? randomFolder)
+    {
+        selected = selectedCategories.ToHashSet();
+        RandomFolder = randomFolder is null ? null : WindowsPath.Normalize(randomFolder.Path);
+    }
     public bool CanInsert => slots.Count < Limit && seen.Count < Limit;
     public int FindNeighbor(int direction, IReadOnlySet<Guid> missing) => FindNeighbor(direction, missing.Contains);
     public int FindNeighbor(int direction, Func<Guid, bool> isMissing)

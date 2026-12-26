@@ -1,8 +1,12 @@
+using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Windows.Threading;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using RandomMultimediaManager.App.ViewModels;
 using RandomMultimediaManager.App.Scanning;
 using RandomMultimediaManager.App.Sessions;
@@ -13,8 +17,10 @@ public partial class LibraryBrowserView : UserControl
 {
     private readonly Action<ProcessStartInfo> startExplorer;
     private bool initializing;
+    private Task loading = Task.CompletedTask;
     private long explorerRequest;
     private bool explorerBusy;
+    private bool savingFlag;
     public ScanCoordinator? Scans { get; set; }
     public ViewingAccess? Access { get; set; }
 
@@ -24,17 +30,103 @@ public partial class LibraryBrowserView : UserControl
     {
         this.startExplorer = startExplorer;
         InitializeComponent();
+        DataContextChanged += (_, e) =>
+        {
+            if (e.OldValue is LibraryBrowserViewModel previous)
+                previous.VisibleItems.CollectionChanged -= RowsChanged;
+            if (e.NewValue is LibraryBrowserViewModel current)
+                current.VisibleItems.CollectionChanged += RowsChanged;
+        };
+        IsVisibleChanged += (_, _) => { if (!IsVisible) FileMenu.IsOpen = false; };
     }
 
     public event Action<Guid>? ManualOpenRequested;
+    public event Action? AddFolderRequested;
+    public event Action<string>? FolderRandomRequested;
     public Task RefreshAsync() => DataContext is LibraryBrowserViewModel viewModel
         ? viewModel.RefreshAsync() : Task.CompletedTask;
 
-    private async void OnLoaded(object sender, RoutedEventArgs e) => await ReloadAsync();
+    private void BrowserSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.HeightChanged) return;
+        bool compact = e.NewSize.Height < 390;
+        if (e.PreviousSize.Height > 0 && compact == (e.PreviousSize.Height < 390)) return;
+        Body.Margin = new Thickness(16, compact ? 6 : 12, 16, compact ? 6 : 12);
+        FilterBar.Margin = new Thickness(0, compact ? 6 : 12, 0, compact ? 6 : 12);
+        TableHeader.Height = compact ? 28 : 34;
+        Details.Margin = new Thickness(0, compact ? 6 : 10, 0, 0);
+        FileMetadata.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        CompactProgress.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+        FileList.Resources["FileRowHeight"] = compact ? 29d : 34d;
+    }
+
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        AddFirstFolder.Visibility = AddFolderRequested is null ? Visibility.Collapsed : Visibility.Visible;
+        if (DataContext is LibraryBrowserViewModel model) UpdateSortMarks(model);
+        await ReloadAsync();
+    }
+
+    private void RowsChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.Action is not (NotifyCollectionChangedAction.Reset or NotifyCollectionChangedAction.Move)) return;
+        // Selection can survive a reset while its recycled row has moved out of the viewport.
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (IsVisible && FileList.SelectedItem is { } row) FileList.ScrollIntoView(row);
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void Sort_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not LibraryBrowserViewModel model || sender is not Button header) return;
+        var column = header == SortFavorite ? LibrarySort.Favorite : header == SortRecent ? LibrarySort.Recent :
+            header == SortExcluded ? LibrarySort.Excluded : LibrarySort.Name;
+        model.SortBy(column);
+        UpdateSortMarks(model);
+        if (model.SelectedItem is null && FileList.Items.Count > 0) FileList.ScrollIntoView(FileList.Items[0]);
+    }
+
+    private void UpdateSortMarks(LibraryBrowserViewModel model)
+    {
+        void Mark(Button button, TextBlock mark, LibrarySort column, string label)
+        {
+            bool current = model.SortColumn == column;
+            mark.Text = !current ? "" : model.SortDescending ? " ↓" : " ↑";
+            System.Windows.Automation.AutomationProperties.SetName(button,
+                label + (!current ? " 정렬" : model.SortDescending ? " 내림차순" : " 오름차순"));
+        }
+        Mark(SortName, NameSortMark, LibrarySort.Name, "파일명");
+        Mark(SortFavorite, FavoriteSortMark, LibrarySort.Favorite, "즐겨찾기");
+        Mark(SortRecent, RecentSortMark, LibrarySort.Recent, "최근 감상");
+        Mark(SortExcluded, ExcludedSortMark, LibrarySort.Excluded, "랜덤 제외");
+    }
+
+    private void AddFolder_Click(object sender, RoutedEventArgs e) => AddFolderRequested?.Invoke();
+
+    private void ClearFilters_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is LibraryBrowserViewModel viewModel) viewModel.ResetFilters();
+    }
+
+    private void BrowserKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.F || Keyboard.Modifiers != ModifierKeys.Control || !Search.IsVisible) return;
+        e.Handled = true;
+        Search.Focus();
+        Search.SelectAll();
+    }
 
     internal async Task ReloadAsync(Guid? preferredCategory = null)
     {
-        if (initializing || DataContext is not LibraryBrowserViewModel viewModel) return;
+        if (initializing)
+        {
+            await loading;
+            if (preferredCategory is null) return;
+        }
+        if (DataContext is not LibraryBrowserViewModel viewModel) return;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        loading = completion.Task;
         initializing = true;
         try
         {
@@ -43,7 +135,7 @@ public partial class LibraryBrowserView : UserControl
                 viewModel.SelectedCategory = category;
             await viewModel.LoadSelectedCategoryAsync();
         }
-        finally { initializing = false; }
+        finally { initializing = false; completion.TrySetResult(); }
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e) => Interlocked.Increment(ref explorerRequest);
@@ -62,21 +154,137 @@ public partial class LibraryBrowserView : UserControl
     private async void FileSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (DataContext is not LibraryBrowserViewModel viewModel) return;
+        FileMenu.IsOpen = false;
+        UpdateActions(viewModel);
+        var selected = viewModel.SelectedItem;
         await viewModel.LoadSelectedProgressAsync();
-        if (!IsLoaded) return;
-        ManualOpenButton.IsEnabled = viewModel.CanOpenSelected;
-        ExplorerButton.IsEnabled = viewModel.CanShowSelectedInExplorer && !explorerBusy;
+        // Showing file details can shrink the viewport below the row that was just selected.
+        if (IsVisible && selected is not null && ReferenceEquals(selected, FileList.SelectedItem))
+            FileList.ScrollIntoView(selected);
+    }
+
+    private void UpdateActions(LibraryBrowserViewModel viewModel)
+    {
+        ManualOpenButton.IsEnabled = !savingFlag && viewModel.CanOpenSelected;
+        MoreActions.IsEnabled = ExplorerButton.IsEnabled = !savingFlag && !explorerBusy && viewModel.CanShowSelectedInExplorer;
+    }
+
+    // A menu is a separate popup. Never apply its command to a replacement row after a refresh/filter.
+    private LibraryFileRow? CommandRow(object sender)
+    {
+        if (!IsVisible || !IsEnabled || savingFlag || Scans?.IsClosing == true ||
+            DataContext is not LibraryBrowserViewModel { CanOpenSelected: true, SelectedItem: { } row }) return null;
+        return sender is MenuItem && !ReferenceEquals(FileMenu.Tag, row) ? null : row;
     }
 
     private void OpenManual_Click(object sender, RoutedEventArgs e)
     {
-        if (DataContext is LibraryBrowserViewModel { SelectedItem: { CanOpen: true } selected })
-            ManualOpenRequested?.Invoke(selected.Item.Id);
+        if (CommandRow(sender) is { } selected) ManualOpenRequested?.Invoke(selected.Item.Id);
+    }
+
+    private void FileKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.None) return;
+        e.Handled = true;
+        if (!e.IsRepeat) OpenManual_Click(sender, e);
+    }
+
+    private bool SelectRowAt(object source)
+    {
+        if (source is not DependencyObject target ||
+            ItemsControl.ContainerFromElement(FileList, target) is not ListBoxItem { Content: LibraryFileRow row })
+            return false;
+        FileList.SelectedItem = row;
+        return true;
+    }
+
+    private void FileDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || !SelectRowAt(e.OriginalSource)) return;
+        e.Handled = true;
+        OpenManual_Click(sender, e);
+    }
+
+    private void FileContextOpening(object sender, ContextMenuEventArgs e)
+    {
+        bool keyboard = e.CursorLeft == -1 && e.CursorTop == -1;
+        if ((!keyboard && !SelectRowAt(e.OriginalSource)) || !PrepareFileMenu()) e.Handled = true;
+    }
+
+    private bool PrepareFileMenu()
+    {
+        if (explorerBusy || CommandRow(FileList) is not { } row) return false;
+        FileMenu.Tag = row;
+        ContextFolder.Visibility = FolderRandomRequested is null ? Visibility.Collapsed : Visibility.Visible;
+        // The in-session picker has no scan coordinator and must not change the active visit's flags.
+        FlagSeparator.Visibility = ContextFavorite.Visibility = ContextExcluded.Visibility =
+            Scans is null ? Visibility.Collapsed : Visibility.Visible;
+        ContextFavorite.Header = row.Item.IsFavorite ? "즐겨찾기 해제" : "즐겨찾기 추가";
+        ContextExcluded.Header = row.Item.IsRandomExcluded ? "랜덤에 포함" : "랜덤에서 제외";
+        return true;
+    }
+
+    private void MoreActions_Click(object sender, RoutedEventArgs e)
+    {
+        if (!PrepareFileMenu()) return;
+        FileMenu.PlacementTarget = MoreActions;
+        FileMenu.Placement = PlacementMode.Bottom;
+        FileMenu.IsOpen = true;
+    }
+
+    private void FileMenuClosed(object sender, RoutedEventArgs e)
+    {
+        FileMenu.ClearValue(ContextMenu.PlacementTargetProperty);
+        FileMenu.ClearValue(ContextMenu.PlacementProperty);
+    }
+
+    private void FolderRandom_Click(object sender, RoutedEventArgs e)
+    {
+        if (CommandRow(sender) is { } row && Path.GetDirectoryName(row.Item.Path) is { Length: > 0 } folder)
+            FolderRandomRequested?.Invoke(folder);
+    }
+
+    private async void Flag_Click(object sender, RoutedEventArgs e)
+    {
+        if (Scans is not { } scans || DataContext is not LibraryBrowserViewModel viewModel ||
+            CommandRow(sender) is not { } row) return;
+        savingFlag = true;
+        UpdateActions(viewModel);
+        try
+        {
+            await viewModel.TrackOperation(SaveFlagAsync());
+        }
+        catch (Exception ex)
+        {
+            if (IsVisible && !scans.IsClosing) viewModel.ReportMessage($"설정을 저장하지 못했습니다. {ex.Message}");
+        }
+        finally
+        {
+            savingFlag = false;
+            UpdateActions(viewModel);
+        }
+
+        async Task SaveFlagAsync()
+        {
+            if (!scans.Completion.IsCompleted)
+            {
+                viewModel.ReportMessage("스캔이 끝난 뒤 다시 시도하세요.");
+                return;
+            }
+            using var admission = await scans.EnterExclusiveAsync();
+            if (scans.IsClosing || !IsVisible || !ReferenceEquals(viewModel.SelectedItem, row)) return;
+            if (admission is null)
+            {
+                viewModel.ReportMessage("다른 작업이 끝난 뒤 다시 시도하세요.");
+                return;
+            }
+            await viewModel.ToggleFlagAsync(row, favorite: sender == ContextFavorite);
+        }
     }
 
     private async void ShowInExplorer_Click(object sender, RoutedEventArgs e)
     {
-        if (DataContext is not LibraryBrowserViewModel { SelectedItem: { } selected } viewModel || explorerBusy) return;
+        if (DataContext is not LibraryBrowserViewModel viewModel || CommandRow(sender) is not { } selected || explorerBusy) return;
         Task operation = ShowInExplorerAsync(viewModel, selected, Interlocked.Increment(ref explorerRequest));
         await viewModel.TrackOperation(operation);
     }
@@ -86,7 +294,7 @@ public partial class LibraryBrowserView : UserControl
     {
         IDisposable? admission = null;
         explorerBusy = true;
-        ExplorerButton.IsEnabled = false;
+        UpdateActions(viewModel);
         try
         {
             if (Scans is not null)
@@ -132,7 +340,7 @@ public partial class LibraryBrowserView : UserControl
             admission?.Dispose();
             explorerBusy = false;
             if (IsLoaded && DataContext == viewModel)
-                ExplorerButton.IsEnabled = viewModel.CanShowSelectedInExplorer;
+                UpdateActions(viewModel);
         }
     }
 
