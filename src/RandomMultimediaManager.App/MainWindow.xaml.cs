@@ -306,6 +306,7 @@ public partial class MainWindow : Window
     public void SetExitRequested(bool value)
     {
         exitRequested = value;
+        if (value) CancelUpdate();
         if (value) { setupCancellation?.Cancel(); deletions.BeginClosing(); _ = Scans.CloseAsync(); }
         MainContent.IsEnabled = !value;
         if (LibraryBrowser.DataContext is ViewModels.LibraryBrowserViewModel browser)

@@ -63,6 +63,8 @@ public partial class App : Application
             // A direct request can use the registered index without a manager flash or
             // discovery on unrelated sources. Start background scans on first management use.
             main.Loaded += (_, _) => main.Scans.Start();
+            main.ConfigureUpdates(new Updates.GitHubUpdates(),
+                new Updates.UpdatePreferences(Path.GetDirectoryName(LibraryDatabase.DefaultPath)!));
             var unavailable = new List<string>();
             // Independent attempts: tray construction failure must not skip key registration.
             try

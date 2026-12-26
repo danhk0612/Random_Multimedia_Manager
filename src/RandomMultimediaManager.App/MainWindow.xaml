@@ -8,6 +8,7 @@
         FontSize="14" Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}">
     <Window.Resources>
         <local:SameCategoryConverter x:Key="SameCategory"/>
+        <BooleanToVisibilityConverter x:Key="ShowReleaseNotes"/>
         <Style TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"/>
             <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"/>
@@ -145,9 +146,35 @@
                                 <Separator/>
                                 <MenuItem Header="만화 뷰어" Click="OpenComicViewer"/>
                                 <MenuItem Header="영상 재생 진단" Click="OpenVideoValidation"/>
+                                <Separator/>
+                                <MenuItem x:Name="CheckUpdates" Header="업데이트 확인…" Click="CheckForUpdates" IsEnabled="False"/>
+                                <MenuItem x:Name="CheckOnStartup" Header="시작할 때 업데이트 확인" IsCheckable="True"
+                                          IsEnabled="False" ToolTip="관리 창을 처음 열 때 GitHub에서 새 버전을 확인합니다."/>
                             </ContextMenu>
                         </Button.ContextMenu>
                     </Button>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+        <Border x:Name="UpdatePanel" DockPanel.Dock="Top" Visibility="Collapsed" Padding="16,8"
+                BorderThickness="0,0,0,1" BorderBrush="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,3,0,0">
+                    <ToggleButton x:Name="ReleaseChanges" Content="변경 내용" Visibility="Collapsed"
+                                  MinHeight="32" Padding="12,5" Margin="0,0,8,0"/>
+                    <Button x:Name="UpdateAction" Click="AcceptUpdate" Visibility="Collapsed" Margin="0,0,8,0"/>
+                    <Button x:Name="DismissUpdate" Click="DismissUpdatePanel" Content="닫기"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="UpdateStatus" AutomationProperties.LiveSetting="Polite"
+                               TextWrapping="Wrap" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="UpdateDetail" TextWrapping="Wrap" FontSize="13" Margin="0,2,0,0" Visibility="Collapsed"/>
+                    <ProgressBar x:Name="DownloadProgress" AutomationProperties.Name="설치 파일 다운로드"
+                                 Height="5" Margin="0,6,0,2" Visibility="Collapsed" Maximum="100"/>
+                    <ScrollViewer MaxHeight="64" Margin="0,6,0,0" VerticalScrollBarVisibility="Auto"
+                                  Visibility="{Binding ElementName=ReleaseChanges, Path=IsChecked, Converter={StaticResource ShowReleaseNotes}}">
+                        <TextBlock x:Name="ReleaseNotes" TextWrapping="Wrap" FontSize="13" Margin="0,0,10,0"/>
+                    </ScrollViewer>
                 </StackPanel>
             </DockPanel>
         </Border>

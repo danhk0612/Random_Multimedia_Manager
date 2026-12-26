@@ -4,9 +4,24 @@ Windows에서 ZIP·CBZ 만화와 영상을 한곳에 정리하고 감상하는 �
 
 **관리와 감상을 따로 열 수 있습니다.** 관리용 `RandomMultimediaManager.App.exe`에서 분류를 정리하고, 재생용 `RandomMultimediaManager.Player.exe`에서 분류를 골라 시작합니다. 관리 창의 X를 눌러도 재생은 계속됩니다.
 
-[공개판 v0.1.0-preview.2](https://github.com/danhk0612/Random_Multimedia_Manager/releases/tag/v0.1.0-preview.2)는 소스 전용입니다. 두 실행 파일, 파일 우클릭과 기간 제외는 그 이후의 개발 내용입니다. 아래 빌드 명령은 현재 소스를 기준으로 합니다.
+**[Windows x64 설치 파일 받기](https://github.com/danhk0612/Random_Multimedia_Manager/releases/download/v0.1.0-preview.3/RandomMultimediaManager-Setup-win-x64.exe)** · [v0.1.0-preview.3 변경 내용과 SHA-256](https://github.com/danhk0612/Random_Multimedia_Manager/releases/tag/v0.1.0-preview.3)
 
-> **처음 실행하기 전에** 구버전을 트레이에서도 완전히 종료하고 `%LOCALAPPDATA%\RandomMultimediaManager` 폴더 전체를 백업하세요. 두 실행 파일 모두 첫 실행 때 DB를 v3로 올립니다. 기존 분류·설정·기록은 유지되며 공개판은 v3 DB를 열 수 없습니다.
+## 설치와 업데이트
+
+1. Windows 11 x64에서 `RandomMultimediaManager-Setup-win-x64.exe`를 엽니다. 첫 설치에는 인터넷과 여유 공간 5 GB가 필요합니다. 코드 서명이 없는 프리릴리스이므로 다운로드 출처와 릴리스의 SHA-256을 확인하세요.
+2. **구성 요소와 이용 조건 보기**를 확인하고 **동의하고 설치**를 누릅니다. 설치기가 Microsoft와 NuGet.org에서 약 647 MB를 받아 검증한 후 이 PC에서 앱을 만듭니다. 별도 SDK나 VLC 설치, 관리자 권한은 필요 없습니다. 업데이트 때 다시 받을 양을 줄이려면 **새로 받은 파일 보관**을 선택하세요.
+3. **관리 프로그램 열기**를 선택한 채로 **마침**을 누릅니다. 다음부터는 시작 메뉴의 **Random Multimedia Manager** 또는 **Random Multimedia Player**로 엽니다.
+
+> **이전 버전을 사용했다면** 관리 창의 **종료**로 트레이까지 완전히 종료하고 `%LOCALAPPDATA%\RandomMultimediaManager` 폴더 전체를 먼저 백업하세요. 앱 첫 실행 때 기존 분류·설정·기록을 유지하며 DB를 v3로 변경합니다. preview.2까지의 앱에서는 v3 DB를 열 수 없습니다.
+
+관리 창의 **도구 → 업데이트 확인…**에서 새 버전의 변경 내용을 보고 **설치 파일 받기 → 설치 프로그램 실행**을 선택합니다. 기존 관리 창에서 **종료**를 누르고 설치 창에서 업데이트에 동의합니다. **시작할 때 업데이트 확인**은 기본으로 꺼져 있습니다. 켜도 설치 파일은 사용자가 선택해야 받습니다.
+
+<details>
+<summary>설치 화면 보기</summary>
+
+![예시 계정의 설치 경로와 다운로드 용량, 이용 조건 및 동의 버튼이 표시된 Windows 설치 창](docs/screenshots/setup.png)
+
+</details>
 
 ![단편 만화 목록에서 노을빛 등대를 선택하고 랜덤 감상용 분류 세 개를 체크한 라이브러리](docs/screenshots/library.png)
 
@@ -83,6 +98,6 @@ dotnet run --project tests/RandomMultimediaManager.Comic.Tests -c Release --no-b
 
 ## 라이선스와 Windows 패키지
 
-자체 코드와 문서에는 [MIT 라이선스](LICENSE)가 적용됩니다. 검토용 Windows ZIP에는 GPL FFmpeg 등 [제3자 구성 요소](packaging/THIRD_PARTY_NOTICES.md)가 포함되며 각 구성 요소의 라이선스가 적용됩니다. 대응 소스와 고지 자료 검토가 남아 있어 Windows 실행 패키지의 공개 배포는 보류 중입니다.
+자체 코드와 문서에는 [MIT 라이선스](LICENSE)가 적용됩니다. 검토용 Windows ZIP에는 GPL FFmpeg 등 [제3자 구성 요소](packaging/THIRD_PARTY_NOTICES.md)가 포함되며 각 구성 요소의 라이선스가 적용됩니다. 대응 소스와 고지 자료 검토가 남아 있어 검토용 ZIP은 릴리스에 올리지 않습니다. 공개 설치기에는 프로젝트 소스와 설치에 필요한 정보가 들어 있으며, 제3자 바이너리는 설치할 때 공식 배포처에서 받습니다.
 
-[검토용 ZIP 사용 안내](packaging/USER_GUIDE.md) · [패키지 검증](docs/T18_DISTRIBUTION_VALIDATION.md) · [소스 제공 준비 현황](packaging/release-readiness/README.md)
+[설치·업데이트·제거 안내](packaging/USER_GUIDE.md) · [패키지 검증](docs/T18_DISTRIBUTION_VALIDATION.md) · [소스 제공 준비 현황](packaging/release-readiness/README.md)

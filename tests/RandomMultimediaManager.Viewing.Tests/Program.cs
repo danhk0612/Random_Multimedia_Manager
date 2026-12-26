@@ -28,6 +28,12 @@ internal static class Program
             int code = 0;
             try
             {
+                if (args is [] or ["--updates"])
+                {
+                    await GitHubUpdateVerification.Run();
+                    await UpdateWindowVerification.Run();
+                }
+                if (args is ["--updates"]) return;
                 if (args is [] or ["--subtitles"]) await VerifySubtitles();
                 if (args is ["--subtitles"]) return;
                 if (args is [] or ["--folders"]) await FolderWorkflowVerification.Run();

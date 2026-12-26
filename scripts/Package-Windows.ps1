@@ -5,9 +5,12 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 $sha = (git rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Git SHA unavailable.' }
 if ((dotnet --version).Trim() -ne '10.0.401') { throw 'SDK 10.0.401 required.' }
+$releaseInfo = Get-Content 'src/RandomMultimediaManager.App/Updates/ProductRelease.cs' -Raw
+if ($releaseInfo -cnotmatch 'const string Tag = "(v[0-9]+\.[0-9]+\.[0-9]+(?:-preview\.[0-9]+)?)"') { throw 'Invalid release tag.' }
+$releaseTag = $Matches[1]
 # Publishing Player also publishes its App WinExe project reference into the same runtime folder.
 $project = 'src/RandomMultimediaManager.Player/RandomMultimediaManager.Player.csproj'
-$publishProperties = @('-r', 'win-x64', '--self-contained', 'true', '-p:RuntimeFrameworkVersion=10.0.12', '-p:PublishSingleFile=false', '-p:PublishTrimmed=false', '-p:PublishReadyToRun=false', '-p:ContinuousIntegrationBuild=true', "-p:SourceRevisionId=$sha")
+$publishProperties = @('-r', 'win-x64', '--self-contained', 'true', '-p:RuntimeFrameworkVersion=10.0.12', '-p:PublishSingleFile=false', '-p:PublishTrimmed=false', '-p:PublishReadyToRun=false', '-p:ContinuousIntegrationBuild=true', "-p:SourceRevisionId=$sha", "-p:InformationalVersion=$releaseTag", "-p:PathMap=$((Get-Location).Path)=/_")
 $restoreProperties = @('-r', 'win-x64', '-p:SelfContained=true', '-p:RuntimeFrameworkVersion=10.0.12', '--use-lock-file')
 if (-not $BootstrapLock) { $restoreProperties += '--locked-mode' }
 dotnet restore $project @restoreProperties

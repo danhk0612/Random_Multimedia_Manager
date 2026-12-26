@@ -50,6 +50,7 @@ public sealed class AppLifecycle(MainWindow main, LibraryDatabase database, Dele
         var windows = Privacy;
         Video.PreparedVideo.SetPrivacyMuted(true);
         windows.Hide();
+        main.CancelUpdate();
     }
     public void TrayUnavailable()
     {

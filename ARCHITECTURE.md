@@ -57,14 +57,22 @@ T02 확정 계약은 docs/DATA_AND_RANDOM_POLICY.md에 있다. (CategoryId, Path
 - WPF 영상 출력·전체화면·컨트롤 중첩·음소거·해제 후 파일 삭제 가능성은 T09 결과를 따른다.
 - VSR 미지원/실패 시 일반 재생이 가능해야 한다. VSR용 렌더러 분리는 검증 결과 없이 선행 구현하지 않는다.
 
+## 설치와 GitHub 업데이트
+
+- `App/Updates/ProductRelease.cs`의 태그·저장소·파일명과 버전 비교를 앱과 설치기가 공유한다. `GitHubUpdates`가 공개 Releases API의 최근 100건 중 현재보다 높은 정상 버전과 숫자형 preview를 찾는다. 같은 버전은 정식판을 우선하며 draft는 제외한다. 자산은 정해진 GitHub HTTPS 주소·크기·SHA-256으로 제한한다. 받은 뒤와 실행 직전에 확인한다.
+- 설정은 DB 폴더의 `updates-on-start.txt`에 저장한다. `MainWindow.Updates`가 관리 창의 표시 상태·감상·작업·종료와 확인 작업의 수명을 연결한다. 늦은 응답은 무시한다. 실행한 설치기는 독립 프로세스다. 관리 앱이 먼저 종료되면 다음 확인 때 전용 임시 폴더에서 이름·해시·잠금을 확인한 잔여 파일만 회수한다.
+- `scripts/Build-WindowsSetup.ps1`은 고정 SDK의 Roslyn과 Windows .NET Framework 4.8 참조로 설치 EXE를 만든다. 앱·플레이어·Core의 소스, 잠금 파일, 문서, 버전별 다운로드 명세를 포함한다. 설치기는 동의 후 SDK ZIP의 SHA-512와 NuGet 패키지 15개의 SHA-256·길이를 검증한다. 캐시 재사용 시에도 검증한다.
+- 공식 SDK를 임시 경로에 풀고 검증한 로컬 패키지로 잠금 복원 후 Player를 win-x64 self-contained로 게시한다. 설치 폴더는 `%LOCALAPPDATA%\Programs\RandomMultimediaManager`이고 DB 폴더와 분리한다. 교체 직전에 같은 사용자·세션의 실행 요청 파이프를 선점한다. 기존 앱이 점유 중이면 사용자 종료 후 재시도한다. 교체 실패 시 이전 폴더를 돌려놓고, 이전 폴더의 내용이 바뀌었다면 보존한다.
+- 설치기 검사는 `scripts/Verify-WindowsSetup.ps1`에서 실제 EXE를 참조해 임시 경로와 합성 데이터만 사용한다. Windows CI는 설치 직후 관리 창의 실제 실행·정상 종료도 확인한다. 공개하려면 main의 버전과 일치하는 주석 태그, 설치 검사, 자산 해시 재확인이 필요하다.
+
 ## 개발·검증 환경
 
-Windows x64와 .NET 10 SDK에서 솔루션 빌드 및 앱 실행을 검증한다. 배포는 exe 또는 압축, 의존성 포함 우선이며 불가능하면 추가 설치/연결을 허용한다. 실제 지원할 Windows 버전은 T18에서 확정하며, 기존 Windows 10/11 가정만으로 모든 에디션 지원을 보장하지 않는다.
+Windows x64와 .NET 10 SDK에서 솔루션 빌드 및 앱 실행을 검증한다. 공개 배포는 자체 설치 EXE, 내부 검토는 별도의 의존성 포함 ZIP을 사용한다. 실제 지원할 Windows 버전은 T18에서 확정하며, 기존 Windows 10/11 가정만으로 모든 에디션 지원을 보장하지 않는다.
 
 - [Microsoft .NET Windows 설치 및 지원표](https://learn.microsoft.com/en-us/dotnet/core/install/windows)
 - [Microsoft WPF 개요](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/overview/)
 
-위 공식 문서는 2026-09-07에 접근 확인했다. SDK/Windows 지원은 배포 시 재확인한다.
+Windows 지원표와 [설치 환경 요구사항](https://learn.microsoft.com/en-us/dotnet/framework/get-started/system-requirements)을 2026-12-27에 다시 확인했다.
 
 ## T11 공통 감상 호스트
 

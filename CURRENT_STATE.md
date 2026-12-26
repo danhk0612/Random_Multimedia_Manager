@@ -1,8 +1,27 @@
 # 현재 구현 상태
 
+## 첫 설치와 GitHub 업데이트 — 2026-12-27
+
+대상 버전은 `v0.1.0-preview.3`이다. [설치·업데이트·제거](packaging/USER_GUIDE.md) · [공개 릴리스 목록](https://github.com/danhk0612/Random_Multimedia_Manager/releases)
+
+- **기존 사용자**는 앱을 정상 종료하고 `%LOCALAPPDATA%\RandomMultimediaManager` 전체를 먼저 백업한다. preview.2 이하에서 올리면 최초 실행 시 DB를 v3로 변경하며 이전 앱은 v3를 열 수 없다. 설치기는 DB나 미디어를 열지 않는다.
+- **공개 대상**은 소스와 자체 설치 EXE다. 설치 동의 후 SDK 10.0.401과 NuGet 패키지 15개(총 647,014,764바이트)를 공식 배포처에서 받아 검증한다. .NET 10 앱과 플레이어를 같은 폴더에 만든다. 타사 구성 요소를 묶은 기존 Windows ZIP은 검토용으로 둔다. VideoLAN 회신 대기 및 T18 대응 소스·고지 검토는 그대로다.
+- **업데이트**는 관리 창 도구 메뉴에서 수동으로 확인한다. 시작 확인은 기본 꺼짐이다. 버전 표시, 다운로드, 파일 검증, 설치 프로그램 실행, 적용 동의를 분리한다. 이전 버전은 설치 EXE를 직접 받아 전환한다.
+- **로컬 검증**은 Windows 11 x64, 고정 SDK, 임시 폴더와 별도 Windows 데스크톱을 사용했다. Release 복원·빌드 10개 명령과 7개 기존 테스트 프로젝트 16회(Scanner 10개 시나리오 포함) 모두 종료 코드 0, 빌드 경고 0건이다. Viewing의 통과 메시지 601건에는 업데이트 통신·파일 9그룹과 WPF 35건이 포함된다. 알림 영역이 없어 트레이 아이콘 표시는 미검증이다.
+- **첫 설치 검사**에서 Windows 설치 EXE의 실제 엔진을 별도 경로로 호출했다. 인터넷을 통한 검증과 보관 파일 재사용을 각각 시험했다. 실행 중 교체 보류·재시도, 불명 폴더·낮은 버전 거부, 손상된 캐시 재수신, 교체 실패 복원, 취소, 추가 파일·모의 DB·설정 보존, 바로 가기 두 개와 선택한 바탕 화면 링크, 임시 SDK 정리를 확인했다. [설치 화면](docs/screenshots/setup.png)은 예시 경로로 렌더링했다.
+- **검증 중 수정**한 설치 입력 줄바꿈과 Windows TLS 설정은 전체 다운로드로 재검증했다. T16 파일 선택기 제목이 표시보다 먼저 잡힌 경우는 24회 중 1회였다. 이미 열린 대화상자는 표시까지 기다린 뒤 숨기도록 검사 전제만 보강했다. 즉시 복원 검사를 유지하고 일반·늦은 창 각 24회 통과했다. 전역 키를 점유하는 검사는 병렬 실행하지 않는다.
+- **아직 실사용 확인이 필요한 항목**은 별도 SDK와 VLC가 없는 사용자 Windows의 첫 실행, 서명되지 않은 다운로드에 대한 Windows 경고, 실제 탐색기·트레이·단축키·소리·자막과 지정 공유의 단절/재연결이다. 자동 검사와 별개로 아래 기존 제한을 유지한다.
+
+설치기 로컬 재검증은 깨끗한 커밋에서 새 출력 폴더로 실행한다. 두 번째 명령은 공식 서버에서 구성 요소를 받는다. 검증 프로그램은 별도 임시 경로를 사용한다.
+
+```powershell
+./scripts/Build-WindowsSetup.ps1 -OutputDirectory artifacts/setup
+./scripts/Verify-WindowsSetup.ps1 -Installer artifacts/setup/RandomMultimediaManager-Setup-win-x64.exe -OutputDirectory artifacts/setup-check -Online
+```
+
 ## 관리와 감상 분리, 우클릭 명령과 성능 검증 — 2026-12-26
 
-`perf/p5-session-navigation` 작업 트리에서 `7aaad95`와 아래 실사용 검증의 네 가지 수정에 이어 작업했다. 새 커밋·태그·공개 배포는 없다. 실행 전 이전 앱을 완전히 종료하고 **`%LOCALAPPDATA%\RandomMultimediaManager` 전체를 백업**한다. 최초 실행 시 DB가 v3로 바뀌며 구버전은 이를 열 수 없다.
+`perf/p5-session-navigation` 작업 트리에서 `7aaad95`와 아래 실사용 검증의 네 가지 수정에 이어 작업했다. 당시에는 로컬에서 검증했다. 최신 공개 범위는 위의 설치·업데이트 항목을 따른다. 실행 전 이전 앱을 완전히 종료하고 **`%LOCALAPPDATA%\RandomMultimediaManager` 전체를 백업**한다. 최초 실행 시 DB가 v3로 바뀌며 구버전은 이를 열 수 없다.
 
 ### 동작과 데이터
 

@@ -44,6 +44,7 @@ public partial class MainWindow
         ViewingSettings.IsEnabled = available;
         ViewingSettings.Content = Viewing is null ? "감상 설정" : "감상 창 보기";
         PlayerNotice.Visibility = Viewing is null ? Visibility.Collapsed : Visibility.Visible;
+        if (!available || Viewing is not null) CancelUpdate();
         CategoryEditor.IsEnabled = !exitRequested && !Scans.IsClosing && !enteringViewing && Viewing is null;
         ManagedRandom.Visibility = Viewing is null ? Visibility.Visible : Visibility.Collapsed;
     }
