@@ -4,6 +4,8 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RandomMultimediaManager.App", "src\RandomMultimediaManager.App\RandomMultimediaManager.App.csproj", "{FDCD39EB-C542-46C8-939D-0BDC291CB24E}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RandomMultimediaManager.Player", "src\RandomMultimediaManager.Player\RandomMultimediaManager.Player.csproj", "{2135F971-C5D0-45F4-A32C-842AF8C49771}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RandomMultimediaManager.Core", "src\RandomMultimediaManager.Core\RandomMultimediaManager.Core.csproj", "{FF6681B8-B610-440B-AE6C-525B57D933FE}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RandomMultimediaManager.Core.Tests", "tests\RandomMultimediaManager.Core.Tests\RandomMultimediaManager.Core.Tests.csproj", "{597F8FF4-7A6D-411B-92A3-2027AF216D87}"
@@ -34,6 +36,10 @@ Global
         {FDCD39EB-C542-46C8-939D-0BDC291CB24E}.Debug|Any CPU.Build.0 = Debug|Any CPU
         {FDCD39EB-C542-46C8-939D-0BDC291CB24E}.Release|Any CPU.ActiveCfg = Release|Any CPU
         {FDCD39EB-C542-46C8-939D-0BDC291CB24E}.Release|Any CPU.Build.0 = Release|Any CPU
+        {2135F971-C5D0-45F4-A32C-842AF8C49771}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+        {2135F971-C5D0-45F4-A32C-842AF8C49771}.Debug|Any CPU.Build.0 = Debug|Any CPU
+        {2135F971-C5D0-45F4-A32C-842AF8C49771}.Release|Any CPU.ActiveCfg = Release|Any CPU
+        {2135F971-C5D0-45F4-A32C-842AF8C49771}.Release|Any CPU.Build.0 = Release|Any CPU
         {A245A48A-38D4-4DD4-97E8-38A5C1E71E57}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
         {A245A48A-38D4-4DD4-97E8-38A5C1E71E57}.Debug|Any CPU.Build.0 = Debug|Any CPU
         {A245A48A-38D4-4DD4-97E8-38A5C1E71E57}.Release|Any CPU.ActiveCfg = Release|Any CPU

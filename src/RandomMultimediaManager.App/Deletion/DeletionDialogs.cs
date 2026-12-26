@@ -12,7 +12,7 @@ public sealed class DeleteConfirmationWindow : Window
         Title = "현재 파일 삭제"; Width = 540; SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterOwner; ResizeMode = ResizeMode.NoResize;
         var panel = new StackPanel { Margin = new Thickness(20) };
-        panel.Children.Add(new TextBlock { Text = $"{path}\n\n실제 파일을 삭제합니다. 같은 경로가 등록된 모든 분류의 감상 기록과 진행 위치도 제거됩니다. 즐겨찾기와 영구 랜덤 제외는 유지됩니다.", TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock { Text = $"{path}\n\n실제 파일을 삭제합니다. 같은 경로가 등록된 모든 분류의 감상 기록과 진행 위치도 제거됩니다. 즐겨찾기와 랜덤 제외는 유지됩니다. 기간 제외는 지정한 시각에 끝납니다.", TextWrapping = TextWrapping.Wrap });
         var recycle = new RadioButton { Content = "휴지통으로 이동 (기본)", IsChecked = true, Margin = new Thickness(0,16,0,8) };
         var permanent = new RadioButton { Content = "영구 삭제 — 휴지통에서 복원할 수 없음" };
         panel.Children.Add(recycle); panel.Children.Add(permanent);

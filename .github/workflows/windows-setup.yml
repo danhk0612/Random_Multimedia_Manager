@@ -1,0 +1,99 @@
+name: Windows setup
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/RandomMultimediaManager.Setup.Tests/**'
+      - 'scripts/*Windows*.ps1'
+      - 'packaging/USER_GUIDE.md'
+      - 'LICENSE'
+      - 'global.json'
+      - 'NuGet.Config'
+      - '.github/workflows/windows-setup.yml'
+  push:
+    tags:
+      - 'v*.*.*-preview.*'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    outputs:
+      sha: ${{ steps.build.outputs.sha }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Build the Windows installer from the selected revision
+        id: build
+        shell: pwsh
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $head = git rev-parse HEAD
+          if ($head -ne (git rev-parse "$env:EXPECTED^{commit}")) { throw 'Unexpected checkout.' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME
+            $source = Get-Content src/RandomMultimediaManager.App/Updates/ProductRelease.cs -Raw
+            if ($tag -cnotmatch '^v\d+\.\d+\.\d+-preview\.\d+$' -or
+                !$source.Contains(('const string Tag = "{0}";' -f $tag)) -or
+                $head -ne (git rev-parse origin/main) -or (git cat-file -t "refs/tags/$tag") -ne 'tag') {
+              throw 'Only the annotated preview tag for the current main revision may publish.'
+            }
+          }
+          ./scripts/Build-WindowsSetup.ps1
+          $digest = (Get-FileHash artifacts/setup/RandomMultimediaManager-Setup-win-x64.exe).Hash.ToLowerInvariant()
+          "sha=$head" >> $env:GITHUB_OUTPUT
+          "digest=$digest" >> $env:GITHUB_OUTPUT
+      - name: Install from official sources, exercise update and launch the installed app
+        shell: pwsh
+        run: |
+          ./scripts/Verify-WindowsSetup.ps1 -Installer artifacts/setup/RandomMultimediaManager-Setup-win-x64.exe -OutputDirectory artifacts/setup-check -Online
+          ./scripts/Verify-WindowsPackage.ps1 -InstalledSetup -ArtifactDirectory artifacts/setup-check
+      - name: Transfer the verified installer for this tag only
+        if: github.event_name == 'push' && github.repository == 'danhk0612/Random_Multimedia_Manager'
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-setup
+          retention-days: 1
+          if-no-files-found: error
+          path: artifacts/setup/RandomMultimediaManager-Setup-win-x64.exe
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'danhk0612/Random_Multimedia_Manager'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-setup
+      - name: Publish one GitHub prerelease asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ needs.verify.outputs.sha }}
+          DIGEST: ${{ needs.verify.outputs.digest }}
+        run: |
+          set -euo pipefail
+          asset=RandomMultimediaManager-Setup-win-x64.exe
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$COMMIT"
+          test "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" = "$COMMIT"
+          echo "$DIGEST  $asset" | sha256sum --check
+          object=$(gh api "repos/$GH_REPO/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          gh api "repos/$GH_REPO/git/tags/$object" --jq .message > notes.md
+          test -s notes.md
+          printf '\n설치 파일 SHA-256  \n`%s`\n' "$DIGEST" >> notes.md
+          gh release create "$GITHUB_REF_NAME" "$asset" --verify-tag --prerelease \
+            --title "Random Multimedia Manager $GITHUB_REF_NAME" --notes-file notes.md

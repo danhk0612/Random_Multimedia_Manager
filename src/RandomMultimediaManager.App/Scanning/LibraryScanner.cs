@@ -21,6 +21,9 @@ public sealed class LibraryScanner
     private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
         { ".mp4", ".mkv", ".avi", ".webm", ".mov", ".wmv", ".m4v", ".ts" };
 
+    internal static IReadOnlyList<string> TargetExtensions { get; } =
+        Array.AsReadOnly(ComicExtensions.Concat(VideoExtensions).ToArray());
+
     private readonly LibraryDatabase database;
 
     public LibraryScanner(LibraryDatabase database) => this.database = database;

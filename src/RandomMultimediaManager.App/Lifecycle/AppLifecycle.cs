@@ -50,13 +50,14 @@ public sealed class AppLifecycle(MainWindow main, LibraryDatabase database, Dele
         var windows = Privacy;
         Video.PreparedVideo.SetPrivacyMuted(true);
         windows.Hide();
+        main.CancelUpdate();
     }
     public void TrayUnavailable()
     {
         // Never expose privacy-hidden surfaces on a shell restart. The registered key
         // is held until terminal shutdown, including Closing and ExitBlocked.
         if (!IsPrivacyHidden) Restore();
-        main.ShowLifecycleError(restoreKeyRegistered()
+        main.ShowLaunchWarning(restoreKeyRegistered()
             ? "트레이 재등록 실패. Ctrl+Shift+H로 복원할 수 있습니다. 모두 숨기기는 트레이 복구 전 비활성입니다."
             : "트레이 재등록 실패 · Ctrl+Shift+H 등록 실패. 모두 숨기기 비활성: 복원 수단을 사용할 수 없습니다.");
     }
@@ -84,12 +85,18 @@ public sealed class AppLifecycle(MainWindow main, LibraryDatabase database, Dele
             Privacy.Restore();
             Video.PreparedVideo.SetPrivacyMuted(false);
             if (State == LifecycleState.Hidden) State = LifecycleState.Visible;
+            if (main.Viewing is null && State != LifecycleState.Closing &&
+                (!main.HasShownManager || State == LifecycleState.ExitBlocked))
+                main.ShowManager();
             return;
         }
-        main.Show();
-        if (main.WindowState == WindowState.Minimized) main.WindowState = WindowState.Normal;
-        main.Activate();
-        // A modal viewing/recovery window must remain accessible above its disabled owner.
+        if (!main.HasShownManager && main.Viewing is not null)
+        {
+            main.ActivatePlayer();
+            return;
+        }
+        main.ShowManager();
+        // A recovery dialog must remain accessible above its disabled owner.
         foreach (Window owned in main.OwnedWindows)
         {
             if (owned.WindowState == WindowState.Minimized) owned.WindowState = WindowState.Normal;
@@ -97,6 +104,11 @@ public sealed class AppLifecycle(MainWindow main, LibraryDatabase database, Dele
         }
         if (State is LifecycleState.Hidden or LifecycleState.Visible) State = LifecycleState.Visible;
     }
+    internal void ManagerShown()
+    {
+        if (State == LifecycleState.Hidden && !IsPrivacyHidden) State = LifecycleState.Visible;
+    }
+
     public Task<bool> ExitAsync()
     {
         main.Dispatcher.VerifyAccess();

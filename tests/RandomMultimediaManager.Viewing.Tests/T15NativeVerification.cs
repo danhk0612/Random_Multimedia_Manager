@@ -453,7 +453,9 @@ internal static class T15NativeVerification
                         if (title.ToString() == "T16 native test") dialog = hwnd;
                         return true;
                     }, IntPtr.Zero);
-                    return dialog != IntPtr.Zero;
+                    // A file picker may have its title before its first ShowWindow. The late
+                    // dialog is created during privacy mode and must never become visible here.
+                    return dialog != IntPtr.Zero && (late || PrivacyWindows.IsWindowVisible(dialog));
                 });
                 if (!late) f.Lifecycle.HideAll();
                 Check(!PrivacyWindows.IsWindowVisible(dialog) && !returned, "T16 native dialog hidden, modal loop retained " + late);

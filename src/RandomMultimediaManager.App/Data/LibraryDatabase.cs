@@ -40,7 +40,7 @@ public sealed partial class LibraryDatabase : IDisposable
         Execute(null, "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
         // Reject unknown versions before changing journal mode or schema.
         var version = (long)Scalar(null, "PRAGMA user_version;")!;
-        if (version is < 0 or > 2) throw new InvalidOperationException("지원하지 않는 DB 버전입니다.");
+        if (version is < 0 or > 3) throw new InvalidOperationException("지원하지 않는 DB 버전입니다.");
         if (version == 0 && (long)Scalar(null,
             "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%';")! != 0)
             throw new InvalidOperationException("버전 없는 기존 DB는 초기화하지 않습니다.");
@@ -58,7 +58,7 @@ public sealed partial class LibraryDatabase : IDisposable
             ApplyMigration(connection, transaction, reader.ReadToEnd(), 1);
             version = 1;
         }
-        else if (version is not (1 or 2)) throw new InvalidOperationException("지원하지 않는 DB 버전입니다.");
+        else if (version is not (1 or 2 or 3)) throw new InvalidOperationException("지원하지 않는 DB 버전입니다.");
         // Reject a malformed v1 (including the old documentation-only schema); never silently rebuild it.
         Execute(transaction, "SELECT VisitId, MediaItemId, PayloadHash FROM VisitCommit LIMIT 0;");
         if ((long)Scalar(transaction, "SELECT count(*) FROM AppSettings WHERE Id=1;")! != 1)
@@ -72,7 +72,15 @@ public sealed partial class LibraryDatabase : IDisposable
             using var reader = new StreamReader(stream);
             ApplyMigration(connection, transaction, reader.ReadToEnd(), 2);
             MigrateStorageRoots(transaction);
+            version = 2;
         }
+        if (version == 2)
+        {
+            using var stream = typeof(LibraryDatabase).Assembly.GetManifestResourceStream("SchemaV3.sql")!;
+            using var reader = new StreamReader(stream);
+            ApplyMigration(connection, transaction, reader.ReadToEnd(), 3);
+        }
+        Execute(transaction, "SELECT MediaItemId,ExpiresAtUtc FROM TemporaryExclusion LIMIT 0;");
         Execute(transaction, "SELECT Id,CategoryId,MediaType,Path,PathKey,FileSize,LastWriteTimeUtc,IsFavorite,IsRandomExcluded,IsMissing FROM MediaItem LIMIT 0;");
         using (var settings = Command(transaction, "SELECT HistoryExclusionDays,ResumeMode FROM AppSettings WHERE Id=1;"))
         using (var reader = settings.ExecuteReader())

@@ -21,6 +21,10 @@ public partial class LibraryBrowserView : UserControl
     private long explorerRequest;
     private bool explorerBusy;
     private bool savingFlag;
+    private bool playerOpen;
+    private bool periodWasActive;
+    private bool refreshingExpiry;
+    private readonly DispatcherTimer expiryTimer = new(DispatcherPriority.Background);
     public ScanCoordinator? Scans { get; set; }
     public ViewingAccess? Access { get; set; }
 
@@ -37,7 +41,12 @@ public partial class LibraryBrowserView : UserControl
             if (e.NewValue is LibraryBrowserViewModel current)
                 current.VisibleItems.CollectionChanged += RowsChanged;
         };
-        IsVisibleChanged += (_, _) => { if (!IsVisible) FileMenu.IsOpen = false; };
+        expiryTimer.Tick += RefreshExpired;
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible) FileMenu.IsOpen = false;
+            ScheduleExpiry();
+        };
     }
 
     public event Action<Guid>? ManualOpenRequested;
@@ -63,12 +72,18 @@ public partial class LibraryBrowserView : UserControl
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         AddFirstFolder.Visibility = AddFolderRequested is null ? Visibility.Collapsed : Visibility.Visible;
-        if (DataContext is LibraryBrowserViewModel model) UpdateSortMarks(model);
-        await ReloadAsync();
+        if (DataContext is not LibraryBrowserViewModel model) return;
+        UpdateSortMarks(model);
+        ScheduleExpiry();
+        // WPF can reattach this view while a viewer is open. Replacing Categories
+        // would reset both the current category and the independent random checks.
+        if (model.Categories.Count == 0) await ReloadAsync();
+        else if (!initializing) await model.RefreshAsync();
     }
 
     private void RowsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        ScheduleExpiry();
         if (e.Action is not (NotifyCollectionChangedAction.Reset or NotifyCollectionChangedAction.Move)) return;
         // Selection can survive a reset while its recycled row has moved out of the viewport.
         Dispatcher.InvokeAsync(() =>
@@ -138,7 +153,44 @@ public partial class LibraryBrowserView : UserControl
         finally { initializing = false; completion.TrySetResult(); }
     }
 
-    private void OnUnloaded(object sender, RoutedEventArgs e) => Interlocked.Increment(ref explorerRequest);
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        expiryTimer.Stop();
+        Interlocked.Increment(ref explorerRequest);
+    }
+
+    // Schedule only the earliest expiry, even when the active filter hides that row.
+    private void ScheduleExpiry()
+    {
+        expiryTimer.Stop();
+        if (refreshingExpiry || !IsLoaded || !IsVisible || Scans?.IsClosing == true ||
+            DataContext is not LibraryBrowserViewModel { NextExclusionExpiryUtc: long until }) return;
+        long delay = until - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        expiryTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(delay, 50, 60_000));
+        expiryTimer.Start();
+    }
+
+    private async void RefreshExpired(object? sender, EventArgs e)
+    {
+        expiryTimer.Stop();
+        if (!IsVisible || !IsLoaded || Scans?.IsClosing == true ||
+            DataContext is not LibraryBrowserViewModel { NextExclusionExpiryUtc: long until } model) return;
+        if (until > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) { ScheduleExpiry(); return; }
+        FileMenu.IsOpen = false;
+        refreshingExpiry = true;
+        try { await model.RefreshAsync(); }
+        finally { refreshingExpiry = false; ScheduleExpiry(); }
+    }
+
+    internal void SetPlayerOpen(bool open)
+    {
+        if (playerOpen == open) return;
+        playerOpen = open;
+        FileMenu.IsOpen = false;
+        ManageFolders.IsEnabled = AddFirstFolder.IsEnabled = !open;
+        CurrentRandom.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+        if (DataContext is LibraryBrowserViewModel model) UpdateActions(model);
+    }
 
     private async void CategorySelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -165,14 +217,14 @@ public partial class LibraryBrowserView : UserControl
 
     private void UpdateActions(LibraryBrowserViewModel viewModel)
     {
-        ManualOpenButton.IsEnabled = !savingFlag && viewModel.CanOpenSelected;
-        MoreActions.IsEnabled = ExplorerButton.IsEnabled = !savingFlag && !explorerBusy && viewModel.CanShowSelectedInExplorer;
+        ManualOpenButton.IsEnabled = !playerOpen && !savingFlag && viewModel.CanOpenSelected;
+        MoreActions.IsEnabled = ExplorerButton.IsEnabled = !playerOpen && !savingFlag && !explorerBusy && viewModel.CanShowSelectedInExplorer;
     }
 
     // A menu is a separate popup. Never apply its command to a replacement row after a refresh/filter.
     private LibraryFileRow? CommandRow(object sender)
     {
-        if (!IsVisible || !IsEnabled || savingFlag || Scans?.IsClosing == true ||
+        if (playerOpen || !IsVisible || !IsEnabled || savingFlag || Scans?.IsClosing == true ||
             DataContext is not LibraryBrowserViewModel { CanOpenSelected: true, SelectedItem: { } row }) return null;
         return sender is MenuItem && !ReferenceEquals(FileMenu.Tag, row) ? null : row;
     }
@@ -217,10 +269,16 @@ public partial class LibraryBrowserView : UserControl
         FileMenu.Tag = row;
         ContextFolder.Visibility = FolderRandomRequested is null ? Visibility.Collapsed : Visibility.Visible;
         // The in-session picker has no scan coordinator and must not change the active visit's flags.
-        FlagSeparator.Visibility = ContextFavorite.Visibility = ContextExcluded.Visibility =
+        FlagSeparator.Visibility = ContextFavorite.Visibility = ContextExcluded.Visibility = ContextPeriod.Visibility =
             Scans is null ? Visibility.Collapsed : Visibility.Visible;
         ContextFavorite.Header = row.Item.IsFavorite ? "즐겨찾기 해제" : "즐겨찾기 추가";
-        ContextExcluded.Header = row.Item.IsRandomExcluded ? "랜덤에 포함" : "랜덤에서 제외";
+        ContextExcluded.Header = row.Item.IsRandomExcluded ? "영구 랜덤 제외 해제" : "영구 랜덤 제외";
+        int days = ((LibraryBrowserViewModel)DataContext).ExclusionDays;
+        periodWasActive = row.TemporarilyExcluded;
+        ContextPeriod.IsEnabled = periodWasActive || days > 0;
+        ContextPeriod.Header = periodWasActive && row.ExcludedUntilUtc is long end
+            ? $"기간 제외 해제 ({DateTimeOffset.FromUnixTimeMilliseconds(end).ToLocalTime():MM-dd HH:mm}까지)"
+            : days == 0 ? "기간 제외 꺼짐 · 감상 설정에서 변경" : $"{days}일간 랜덤 제외";
         return true;
     }
 
@@ -278,7 +336,13 @@ public partial class LibraryBrowserView : UserControl
                 viewModel.ReportMessage("다른 작업이 끝난 뒤 다시 시도하세요.");
                 return;
             }
-            await viewModel.ToggleFlagAsync(row, favorite: sender == ContextFavorite);
+            if (sender == ContextPeriod)
+            {
+                // An expired menu must not turn an intended release into a fresh exclusion.
+                if (periodWasActive != row.TemporarilyExcluded) await viewModel.RefreshAsync();
+                else await viewModel.ToggleTemporaryAsync(row);
+            }
+            else await viewModel.ToggleFlagAsync(row, favorite: sender == ContextFavorite);
         }
     }
 

@@ -2,7 +2,10 @@ namespace RandomMultimediaManager.Core;
 
 public sealed record CandidateSnapshot(IReadOnlyList<Category> Categories,
     IReadOnlyList<CategorySource> Sources, IReadOnlyList<MediaItem> Items,
-    IReadOnlyDictionary<Guid, long> LastViewed);
+    IReadOnlyDictionary<Guid, long> LastViewed)
+{
+    public IReadOnlyDictionary<Guid, long> ExcludedUntil { get; init; } = new Dictionary<Guid, long>();
+}
 
 public static class CandidatePolicy
 {
@@ -25,6 +28,7 @@ public static class CandidatePolicy
         return snapshot.Items.Where(i => categories.Contains(i.CategoryId) && !i.IsMissing
             && !i.IsRandomExcluded && !seen.Contains(i.Id) && !quarantined.Contains(i.PathKey)
             && snapshot.Sources.Any(s => s.CategoryId == i.CategoryId && s.IsEnabled && Includes(s, i.PathKey))
+            && (!snapshot.ExcludedUntil.TryGetValue(i.Id, out long until) || until <= now)
             && (days == 0 || !snapshot.LastViewed.TryGetValue(i.Id, out long last) || last <= boundary))
             .DistinctBy(i => i.Id).ToArray();
     }

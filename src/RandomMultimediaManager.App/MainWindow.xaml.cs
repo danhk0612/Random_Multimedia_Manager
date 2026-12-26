@@ -15,6 +15,7 @@ public partial class MainWindow : Window
     private readonly Data.LibraryDatabase database;
     private readonly Deletion.DeletionService deletions;
     public Scanning.ScanCoordinator Scans { get; }
+    private string? launchWarning;
     private bool enteringViewing;
     private bool exitRequested;
     private Task recovery = Task.CompletedTask;
@@ -29,6 +30,7 @@ public partial class MainWindow : Window
         Scans = scans ?? new(database);
         deletions.ConfirmedGeneration = Scans.ConfirmedDeletionGeneration;
         InitializeComponent();
+        IsVisibleChanged += (_, _) => { if (IsVisible) HasShownManager = true; };
         var editor = new ViewModels.CategoryEditorViewModel(database, Scans);
         CategoryEditor.DataContext = editor;
         var browser = new ViewModels.LibraryBrowserViewModel(database);
@@ -42,7 +44,7 @@ public partial class MainWindow : Window
         LibraryBrowser.CurrentRandom.Click += StartCurrentCategory;
         UpdateRecoveryNotice();
         LibraryBrowser.Scans = Scans;
-        LibraryBrowser.Access = new Sessions.ViewingAccess(database, Scans.ConfirmedDeletionGeneration, () => Scans.IsClosing);
+        LibraryBrowser.Access = new Sessions.ViewingAccess(database, Scans);
         LibraryBrowser.ManualOpenRequested += OpenManualItem;
         LibraryBrowser.AddFolderRequested += () => BeginFolderSetup(null);
         LibraryBrowser.FolderRandomRequested += path => RequestFolder(WindowsPath.Normalize(path), browser.SelectedCategory?.Id);
@@ -53,8 +55,10 @@ public partial class MainWindow : Window
         FolderSetup.Play += () =>
         {
             if (Blocked || setupCancellation is not null || registeredSource is not { } source) return;
+            var file = pendingFile;
             FinishFolderSetup(false);
-            StartFolderViewing(WindowsPath.Normalize(source.RootPath), [source.CategoryId]);
+            if (file is not null) RunFolderTask(() => UseFileAsync(file, source.CategoryId));
+            else StartFolderViewing(WindowsPath.Normalize(source.RootPath), [source.CategoryId]);
         };
         browser.Categories.CollectionChanged += (_, _) => UpdateCategoryActions();
         UpdateCategoryActions();
@@ -121,7 +125,7 @@ public partial class MainWindow : Window
 
     private void OpenManagement(object sender, RoutedEventArgs e)
     {
-        if (Blocked || enteringViewing || !folderTask.IsCompleted || LibraryPane.Visibility != Visibility.Visible) return;
+        if (Blocked || enteringViewing || Viewing is not null || !folderTask.IsCompleted || LibraryPane.Visibility != Visibility.Visible) return;
         if (sender == LibraryBrowser.ManageFolders && LibraryBrowser.CategoryPicker.SelectedItem is Category current)
         {
             var editor = (ViewModels.CategoryEditorViewModel)CategoryEditor.DataContext;
@@ -168,7 +172,7 @@ public partial class MainWindow : Window
     {
         foreach (Category category in e.AddedItems)
             if (!category.IsEnabled) RandomCategories.SelectedItems.Remove(category);
-        RandomStart.IsEnabled = RandomCategories.SelectedItems.Count > 0;
+        RandomStart.IsEnabled = Viewing is null && RandomCategories.SelectedItems.Count > 0;
         UpdateSelectionSummary();
     }
 
@@ -177,47 +181,117 @@ public partial class MainWindow : Window
         var ids = RandomCategories.SelectedItems.Cast<Category>().Select(c => c.Id).ToArray();
         if (ids.Length > 0) await OpenViewingAsync(null, ids);
     }
+    private async void StartManagedCategory(object sender, RoutedEventArgs e)
+    {
+        if (ManagementPane.IsVisible && folderTask.IsCompleted &&
+            CategoryEditor.DataContext is ViewModels.CategoryEditorViewModel
+                { IsScanning: false, SelectedCategory: { IsEnabled: true } category })
+            await StartViewingAsync(null, [category.Id], null, fromEditor: true);
+    }
+
     private async void OpenViewingSettings(object sender, RoutedEventArgs e) => await OpenViewingAsync(null, null);
     private async void OpenManualItem(Guid itemId) => await OpenViewingAsync(itemId, null);
 
     private Task OpenViewingAsync(Guid? itemId, Guid[]? categoryIds)
         => folderTask.IsCompleted ? StartViewingAsync(itemId, categoryIds, null) : Task.CompletedTask;
 
-    private async Task StartViewingAsync(Guid? itemId, Guid[]? categoryIds, WindowsPath? folder)
+    private async Task StartViewingAsync(Guid? itemId, Guid[]? categoryIds, WindowsPath? folder,
+        bool direct = false, bool fromEditor = false)
     {
-        if (Blocked || enteringViewing || !LibraryPane.IsVisible) return;
-        if (Viewing is not null) { Viewing.Activate(); return; }
+        if (Blocked || enteringViewing) return;
+        if (Viewing is not null) { ActivatePlayer(); return; }
+        bool CanOpen() => !Blocked && (direct || (fromEditor ? ManagementPane.IsVisible : LibraryPane.IsVisible));
+        if (!CanOpen()) return;
         enteringViewing = true;
         UpdateLibraryCommands();
+        bool returnToManager = false;
         try
         {
-            // Finish the tracked folder operation before the modal loop. Exit may need to
-            // drain it even when saving the current visit prevents closing the viewer.
-            if (folder is not null) await Task.Yield();
-            if (folder is not null && !CanFinishFolderRequest()) return;
+            // Release the tracked folder command before waiting for the player to close.
+            // Shutdown drains the command even when a failed save keeps the player open.
+            if (folder is not null || direct) await Task.Yield();
+            if (!CanOpen() || (!direct && folder is not null && !CanFinishFolderRequest())) return;
             if (!Scans.Completion.IsCompleted) ScanWait.Visibility = Visibility.Visible;
             using var admission = await Scans.EnterExclusiveAsync();
             ScanWait.Visibility = Visibility.Collapsed;
-            if (folder is not null && !CanFinishFolderRequest()) return;
-            if (admission is null || Blocked || !LibraryPane.IsVisible)
+            if (!CanOpen() || (!direct && folder is not null && !CanFinishFolderRequest())) return;
+            if (admission is null)
             {
-                if (admission is null && !Blocked)
-                    ShowLifecycleError("진행 중인 작업이 끝난 뒤 감상을 다시 시작하세요.");
+                ReportLaunchError("진행 중인 작업이 끝난 뒤 감상을 다시 시작하세요.");
                 return;
             }
-            Viewing = new Viewing.ViewingWindow(database, deletions, itemId,
-                new Sessions.ViewingAccess(database, Scans.ConfirmedDeletionGeneration, () => Scans.IsClosing), categoryIds, folder) { Owner = this };
-            try { Viewing.ShowDialog(); }
+
+            var player = new Viewing.ViewingWindow(database, deletions, itemId,
+                new Sessions.ViewingAccess(database, Scans), categoryIds, folder);
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            player.Closed += (_, _) => closed.TrySetResult();
+            Viewing = player;
+            if (!HasShownManager) player.ReturnButton.Content = "‹ 관리 화면으로";
+            if (launchWarning is not null) player.ShowLaunchWarning(launchWarning);
+            try
+            {
+                // A top-level window stays visible when the user minimizes or hides the manager.
+                // Hold the scan lease until a successful Leave really closes this window.
+                player.Show();
+                enteringViewing = false;
+                UpdateLibraryCommands();
+                await closed.Task;
+                returnToManager = player.ReturnRequested;
+            }
             finally { Viewing = null; UpdateRecoveryNotice(); }
         }
-        catch (Exception ex) { ShowLifecycleError(ex.Message); }
+        catch (Exception ex) { ReportLaunchError(ex.Message); }
         finally
         {
             ScanWait.Visibility = Visibility.Collapsed;
             enteringViewing = false;
             UpdateLibraryCommands();
         }
-        if (!exitRequested && !Scans.IsClosing) await LibraryBrowser.RefreshAsync();
+        if (exitRequested) return;
+        // A failed application exit keeps scans closed. Once the player has saved
+        // successfully a direct session must still complete shutdown or expose recovery.
+        if (Scans.IsClosing)
+        {
+            if (!HasShownManager && Lifecycle is { State: RandomMultimediaManager.App.Lifecycle.LifecycleState.ExitBlocked } retry &&
+                !await retry.ExitAsync() && !retry.IsPrivacyHidden) ShowManager();
+            return;
+        }
+        if (returnToManager && !Blocked) ShowManager();
+        if (!HasShownManager && Lifecycle is { } lifecycle)
+        {
+            if (!await lifecycle.ExitAsync() && !lifecycle.IsPrivacyHidden) ShowManager();
+            return;
+        }
+        if (!Scans.IsClosing && HasShownManager && LibraryPane.Visibility == Visibility.Visible)
+            await LibraryBrowser.RefreshAsync();
+    }
+
+    internal bool HasShownManager { get; private set; }
+
+    internal void ShowManager()
+    {
+        if (Lifecycle?.IsPrivacyHidden == true || Lifecycle?.State is RandomMultimediaManager.App.Lifecycle.LifecycleState.Closing or RandomMultimediaManager.App.Lifecycle.LifecycleState.Exited)
+            return;
+        if (!IsVisible) Show();
+        Lifecycle?.ManagerShown();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    internal void ActivatePlayer()
+    {
+        if (Viewing is not { } player || Lifecycle?.IsPrivacyHidden == true) return;
+        if (player.WindowState == WindowState.Minimized) player.WindowState = WindowState.Normal;
+        player.Activate();
+        foreach (Window child in player.OwnedWindows)
+            if (child.IsVisible) child.Activate();
+    }
+
+    private void ReportLaunchError(string message)
+    {
+        if (exitRequested || Scans.IsClosing) return;
+        ShowLifecycleError(message);
+        if (!IsVisible && !Blocked) ShowManager();
     }
 
     private void OpenVideoValidation(object sender, RoutedEventArgs e)
@@ -232,6 +306,7 @@ public partial class MainWindow : Window
     public void SetExitRequested(bool value)
     {
         exitRequested = value;
+        if (value) CancelUpdate();
         if (value) { setupCancellation?.Cancel(); deletions.BeginClosing(); _ = Scans.CloseAsync(); }
         MainContent.IsEnabled = !value;
         if (LibraryBrowser.DataContext is ViewModels.LibraryBrowserViewModel browser)
@@ -263,6 +338,13 @@ public partial class MainWindow : Window
         if (comicViewer is { } comic) await comic.ShutdownAsync();
         if (videoValidation is { } video) await video.ShutdownAsync();
     }
+    internal void ShowLaunchWarning(string message)
+    {
+        launchWarning = message;
+        ShowLifecycleError(message);
+        Viewing?.ShowLaunchWarning(message);
+    }
+
     public void ShowLifecycleError(string message) => LifecycleStatus.Text = message;
     private async void ExitApplication(object sender, RoutedEventArgs e)
     { if (Lifecycle is not null) await Lifecycle.ExitAsync(); }

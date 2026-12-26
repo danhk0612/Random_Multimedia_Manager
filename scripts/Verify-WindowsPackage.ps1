@@ -1,26 +1,57 @@
-param([string]$ArtifactDirectory = 'artifacts/t18')
+param([string]$ArtifactDirectory = 'artifacts/t18', [switch]$InstalledSetup)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 $out = [IO.Path]::GetFullPath($ArtifactDirectory)
-$zip = @(Get-ChildItem $out -Filter '*.zip')
-if ($zip.Count -ne 1) { throw 'Exactly one review ZIP required.' }
-$extract = Join-Path $out 'extracted 한글 space'
-Expand-Archive $zip[0].FullName $extract
-$package = Join-Path $extract 'RandomMultimediaManager-win-x64'
-$manifest = Get-Content "$package/files.json" -Raw | ConvertFrom-Json
-foreach ($entry in $manifest) {
-    $file = Join-Path $package $entry.path
-    if ((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entry.sha256) { throw "ZIP hash mismatch: $($entry.path)" }
+if ($InstalledSetup) {
+    if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a fresh GitHub-hosted runner for the installed-app smoke test.' }
+    $package = Join-Path $out 'test/새 사용자 01/Programs/RandomMultimediaManager'
+    if ((Get-Content "$package/RMM-commit.txt" -Raw).Trim() -ne (git rev-parse HEAD)) { throw 'Installed revision mismatch.' }
+} else {
+    $zip = @(Get-ChildItem $out -Filter '*.zip')
+    if ($zip.Count -ne 1) { throw 'Exactly one review ZIP required.' }
+    $extract = Join-Path $out 'extracted 한글 space'
+    Expand-Archive $zip[0].FullName $extract
+    $package = Join-Path $extract 'RandomMultimediaManager-win-x64'
+    $manifest = Get-Content "$package/files.json" -Raw | ConvertFrom-Json
+    foreach ($entry in $manifest) {
+        $file = Join-Path $package $entry.path
+        if ((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entry.sha256) { throw "ZIP hash mismatch: $($entry.path)" }
+    }
+    foreach ($relative in @('LICENSE', 'USER_GUIDE.md', 'THIRD_PARTY_NOTICES.md')) {
+        $original = if ($relative -eq 'LICENSE') { $relative } else { "packaging/$relative" }
+        if ((Get-FileHash $original).Hash -ne (Get-FileHash "$package/$relative").Hash) { throw "License/notice byte mismatch: $relative" }
+    }
+    foreach ($file in (Get-ChildItem packaging/licenses -Recurse -File)) {
+        $relative = [IO.Path]::GetRelativePath((Resolve-Path packaging/licenses).Path, $file.FullName)
+        if ((Get-FileHash $file.FullName).Hash -ne (Get-FileHash "$package/licenses/$relative").Hash) { throw "Upstream license byte mismatch: $relative" }
+    }
+    Write-Output 'PASS app LICENSE and upstream notices exact bytes in extracted ZIP'
 }
-foreach ($relative in @('LICENSE', 'USER_GUIDE.md', 'THIRD_PARTY_NOTICES.md')) {
-    $original = if ($relative -eq 'LICENSE') { $relative } else { "packaging/$relative" }
-    if ((Get-FileHash $original).Hash -ne (Get-FileHash "$package/$relative").Hash) { throw "License/notice byte mismatch: $relative" }
+# Check both entry points without starting a second UI or touching a user profile.
+foreach ($name in 'RandomMultimediaManager.App', 'RandomMultimediaManager.Player') {
+    $apphost = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$package/$name.exe"))
+    if (-not $apphost.Contains("$name.dll`0") -or [Reflection.AssemblyName]::GetAssemblyName("$package/$name.dll").Name -cne $name) {
+        throw "Wrong apphost or entry assembly: $name"
+    }
+    $options = (Get-Content "$package/$name.runtimeconfig.json" -Raw | ConvertFrom-Json).runtimeOptions
+    $deps = Get-Content "$package/$name.deps.json" -Raw | ConvertFrom-Json -AsHashtable
+    $target = $deps.targets[$deps.runtimeTarget.name]
+    $key = $target.Keys | Where-Object { $_ -like "$name/*" }
+    if ($options.tfm -ne 'net10.0' -or $deps.runtimeTarget.name -ne '.NETCoreApp,Version=v10.0/win-x64' -or
+        -not $key -or -not $target[$key].runtime.Contains("$name.dll")) {
+        throw "Missing win-x64 entry point in dependency graph: $name"
+    }
+    if ($name -eq 'RandomMultimediaManager.Player' -and -not $target[$key].dependencies['RandomMultimediaManager.App']) {
+        throw 'Player must reference the shared App assembly.'
+    }
+    foreach ($framework in 'Microsoft.NETCore.App', 'Microsoft.WindowsDesktop.App') {
+        if (-not ($options.includedFrameworks | Where-Object { $_.name -eq $framework -and $_.version -eq '10.0.12' }) -or
+            -not $target.Contains("runtimepack.$framework.Runtime.win-x64/10.0.12")) {
+            throw "Missing self-contained runtime for $name - $framework"
+        }
+    }
 }
-foreach ($file in (Get-ChildItem packaging/licenses -Recurse -File)) {
-    $relative = [IO.Path]::GetRelativePath((Resolve-Path packaging/licenses).Path, $file.FullName)
-    if ((Get-FileHash $file.FullName).Hash -ne (Get-FileHash "$package/licenses/$relative").Hash) { throw "Upstream license byte mismatch: $relative" }
-}
-Write-Output 'PASS app LICENSE and upstream notices exact bytes in extracted ZIP'
+Write-Output 'PASS App and Player hosts, entry assemblies and shared win-x64 runtime configuration'
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 function Observe-Native($process, $root) {
     try {
@@ -64,6 +95,7 @@ try {
         } finally { if (-not $process.HasExited) { $process.Kill() }; $process.Dispose() }
     }
 } finally { $env:PATH = $savedPath; $env:DOTNET_ROOT = $savedRoot }
+if ($InstalledSetup) { return }
 # Build harnesses separately, then copy ONLY their entry assemblies/config/fixtures
 # onto another extracted ZIP. All product/native/runtime files remain ZIP bytes.
 $probe = Join-Path $out 'package-probes'

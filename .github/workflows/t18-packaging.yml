@@ -82,9 +82,9 @@ jobs:
         run: |
           $cache = 'artifacts/t18-independent-cache'
           if (Test-Path $cache) { throw 'Independent restore cache already exists.' }
-          dotnet restore src/RandomMultimediaManager.App/RandomMultimediaManager.App.csproj -r win-x64 -p:SelfContained=true -p:RuntimeFrameworkVersion=10.0.12 --locked-mode --no-http-cache --packages $cache
+          dotnet restore src/RandomMultimediaManager.Player/RandomMultimediaManager.Player.csproj -r win-x64 -p:SelfContained=true -p:RuntimeFrameworkVersion=10.0.12 --locked-mode --no-http-cache --packages $cache
           if ($LASTEXITCODE -ne 0) { throw 'Independent exact restore failed.' }
-          ./scripts/Verify-NuGetHashes.ps1 -AssetsPath src/RandomMultimediaManager.App/obj/project.assets.json -OutputPath artifacts/t18/package-hashes-independent.json -Regression
+          ./scripts/Verify-NuGetHashes.ps1 -AssetsPath src/RandomMultimediaManager.Player/obj/project.assets.json -OutputPath artifacts/t18/package-hashes-independent.json -Regression
           $first = Get-Content artifacts/t18/package-hashes.json -Raw | ConvertFrom-Json
           $independent = Get-Content artifacts/t18/package-hashes-independent.json -Raw | ConvertFrom-Json
           if ($first.Count -ne $independent.Count) { throw 'Independent package set differs.' }

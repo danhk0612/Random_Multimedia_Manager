@@ -2,8 +2,8 @@
 
 ## 현재 구현
 
-- C# / .NET 10 / WPF, Windows x64용 앱 프로젝트 하나.
-- src/RandomMultimediaManager.App: App.xaml로 시작하여 MainWindow를 여는 최소 셸.
+- Windows x64에서 C# / .NET 10 / WPF를 사용한다. `RandomMultimediaManager.App`은 관리 창, `RandomMultimediaManager.Player`는 감상 창으로 시작한다.
+- 두 WinExe는 같은 App 어셈블리, DB, 세션 조정자와 네이티브 런타임을 사용한다. Player는 별도 STA 진입점에서 App의 시작 모드를 지정한다. 게시할 때 Player 프로젝트가 두 실행 파일과 공용 의존성을 한 디렉터리에 모은다.
 - RandomMultimediaManager.sln: 솔루션 진입점.
 - T03: App/Data의 SQLite 직접 접근과 v1 초기화, Core 공통 모델 및 Core.Tests/Data.Tests가 있다. T06은 Core 순수 후보/세션 정책과 App/Sessions 조정자를 구현한다.
 - T08: App/Media/Comic에 T07 `ComicArchive`를 사용하는 준비/활성 분리, 제한 페이지 캐시, SkiaSharp 렌더링과 WPF 만화 뷰어가 있다. T11 ViewingWindow가 기존 표시 콘텐츠와 준비 객체를 연결하고 진행을 저장한다.
@@ -57,18 +57,26 @@ T02 확정 계약은 docs/DATA_AND_RANDOM_POLICY.md에 있다. (CategoryId, Path
 - WPF 영상 출력·전체화면·컨트롤 중첩·음소거·해제 후 파일 삭제 가능성은 T09 결과를 따른다.
 - VSR 미지원/실패 시 일반 재생이 가능해야 한다. VSR용 렌더러 분리는 검증 결과 없이 선행 구현하지 않는다.
 
+## 설치와 GitHub 업데이트
+
+- `App/Updates/ProductRelease.cs`의 태그·저장소·파일명과 버전 비교를 앱과 설치기가 공유한다. `GitHubUpdates`가 공개 Releases API의 최근 100건 중 현재보다 높은 정상 버전과 숫자형 preview를 찾는다. 같은 버전은 정식판을 우선하며 draft는 제외한다. 자산은 정해진 GitHub HTTPS 주소·크기·SHA-256으로 제한한다. 받은 뒤와 실행 직전에 확인한다.
+- 설정은 DB 폴더의 `updates-on-start.txt`에 저장한다. `MainWindow.Updates`가 관리 창의 표시 상태·감상·작업·종료와 확인 작업의 수명을 연결한다. 늦은 응답은 무시한다. 실행한 설치기는 독립 프로세스다. 관리 앱이 먼저 종료되면 다음 확인 때 전용 임시 폴더에서 이름·해시·잠금을 확인한 잔여 파일만 회수한다.
+- `scripts/Build-WindowsSetup.ps1`은 고정 SDK의 Roslyn과 Windows .NET Framework 4.8 참조로 설치 EXE를 만든다. 앱·플레이어·Core의 소스, 잠금 파일, 문서, 버전별 다운로드 명세를 포함한다. 설치기는 동의 후 SDK ZIP의 SHA-512와 NuGet 패키지 15개의 SHA-256·길이를 검증한다. 캐시 재사용 시에도 검증한다.
+- 공식 SDK를 임시 경로에 풀고 검증한 로컬 패키지로 잠금 복원 후 Player를 win-x64 self-contained로 게시한다. 설치 폴더는 `%LOCALAPPDATA%\Programs\RandomMultimediaManager`이고 DB 폴더와 분리한다. 교체 직전에 같은 사용자·세션의 실행 요청 파이프를 선점한다. 기존 앱이 점유 중이면 사용자 종료 후 재시도한다. 교체 실패 시 이전 폴더를 돌려놓고, 이전 폴더의 내용이 바뀌었다면 보존한다.
+- 설치기 검사는 `scripts/Verify-WindowsSetup.ps1`에서 실제 EXE를 참조해 임시 경로와 합성 데이터만 사용한다. Windows CI는 설치 직후 관리 창의 실제 실행·정상 종료도 확인한다. 공개하려면 main의 버전과 일치하는 주석 태그, 설치 검사, 자산 해시 재확인이 필요하다.
+
 ## 개발·검증 환경
 
-Windows x64와 .NET 10 SDK에서 솔루션 빌드 및 앱 실행을 검증한다. 배포는 exe 또는 압축, 의존성 포함 우선이며 불가능하면 추가 설치/연결을 허용한다. 실제 지원할 Windows 버전은 T18에서 확정하며, 기존 Windows 10/11 가정만으로 모든 에디션 지원을 보장하지 않는다.
+Windows x64와 .NET 10 SDK에서 솔루션 빌드 및 앱 실행을 검증한다. 공개 배포는 자체 설치 EXE, 내부 검토는 별도의 의존성 포함 ZIP을 사용한다. 실제 지원할 Windows 버전은 T18에서 확정하며, 기존 Windows 10/11 가정만으로 모든 에디션 지원을 보장하지 않는다.
 
 - [Microsoft .NET Windows 설치 및 지원표](https://learn.microsoft.com/en-us/dotnet/core/install/windows)
 - [Microsoft WPF 개요](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/overview/)
 
-위 공식 문서는 2026-09-07에 접근 확인했다. SDK/Windows 지원은 배포 시 재확인한다.
+Windows 지원표와 [설치 환경 요구사항](https://learn.microsoft.com/en-us/dotnet/framework/get-started/system-requirements)을 2026-12-27에 다시 확인했다.
 
 ## T11 공통 감상 호스트
 
-`App/Viewing`는 T06 정책을 재사용하고 메인 창에서 모달로 연다. 진행 중 스캔 완료 후 진입하며 감상 중 메인 스캔/편집을 차단하여 최종 방문 저장 이후에 스캔을 반영한다. Dispatcher의 Busy admission은 checkpoint와 탐색을 직렬화하며 진행 중 만화 페이지 작업을 최종 캡처 전에 기다린다. 저장 실패는 기존 FrozenCommit/재시도/rollback 복귀 API를 사용한다. 수동 검증 대기 및 실제 검증 근거는 CURRENT_STATE와 docs/T11_VIEWING_VALIDATION.md를 따른다.
+`App/Viewing`는 T06 정책을 사용한다. 감상 창은 소유자 없는 최상위 창으로 열고 `Closed`가 발생해야 스캔 잠금을 해제한다. 관리 창의 숨김·최소화는 감상을 중지하지 않는다. 진행 중 스캔 완료 후 진입하며 감상 중 메인 스캔/편집을 차단하여 최종 방문 저장 이후에 스캔을 반영한다. Dispatcher의 Busy admission은 checkpoint와 탐색을 직렬화하며 진행 중 만화 페이지 작업을 최종 캡처 전에 기다린다. 저장 실패는 기존 FrozenCommit/재시도/rollback 복귀 API를 사용한다. 수동 검증 대기 및 실제 검증 근거는 CURRENT_STATE와 docs/T11_VIEWING_VALIDATION.md를 따른다.
 
 
 ## T14 Windows 생명주기 계약
@@ -103,9 +111,12 @@ T12와의 병렬 경계는 삭제 계약을 변경하지 않는다. T12 통합 �
 
 - `MainWindow.Folders`에서 라이브러리·폴더 선택·탐색기 요청을 받는다. 폴더 끌어놓기는 등록 양식만 채운다. `FolderSetupView`가 경로, 분류, 종류와 재귀 설정을 받고 `RegisterFolder`가 새 분류와 소스를 한 트랜잭션에 넣는다. 등록 후에는 소스 ID로 스캔만 재시도한다. 저장 형식은 유지한다.
 - `ReadFolderScope`는 활성 소스의 루트와 하위 폴더 포함 여부로 요청 경로가 등록된 분류를 정한다. 후보는 해당 소스 범위와 폴더 경계가 일치하는 항목으로 제한한다. `SessionPath.RandomFolder`는 새 후보를 뽑을 때마다 적용된다. 수동으로 연 파일과 이전·다음 경로는 유지한다. 후보가 없을 때 자동으로 범위를 넓히지 않는다.
-- `ExplorerMenu`는 사용자의 요청으로 현재 계정의 폴더·폴더 배경 명령만 바꾼다. 소유 표시와 하위 구성을 확인하고 두 번째 명령 변경에 실패하면 앞선 변경도 복구한다. `FolderLaunch`는 DB를 열기 전에 계정·세션별 명명된 파이프를 먼저 연다. 전달 대상은 앱 활성화 또는 정규화된 단일 경로다. 준비 중·작업 중·비공개 숨김을 구분한다.
-- 폴더 조회와 등록은 종료 시 실제 완료를 기다린다. 감상 창은 진입을 먼저 예약하고 폴더 작업이 끝난 뒤 기존 감상 전용 잠금과 모달 창을 사용한다. 저장 실패 시 기존 복구 절차를 유지한다.
-- 파일명·즐겨찾기·최근 감상·랜덤 제외로 정렬한다. 검색과 전체 재정렬은 한 번의 목록 변경 알림을 보내며, 한 파일의 설정을 바꿀 때는 해당 행만 이동한다. 선택과 진행 위치는 파일 ID로 유지한다.
+- `ExplorerMenu`는 명시적 동의 후 HKCU의 폴더, 폴더 배경 및 스캐너 지원 확장자에만 등록한다. 파일별 명령은 `ExtendedSubCommandsKey`로 공유한다. 모든 대상의 표식과 하위 구성을 먼저 검사하고 실패하면 역순 복구한다.
+- `FolderLaunch`는 DB를 열기 전에 계정·세션별 명명된 파이프를 연다. 기존의 빈 요청과 폴더 경로는 유지한다. 확장 요청은 경로에 쓸 수 없는 NUL, 명령 바이트, 단일 UTF-8 경로로 구분한다. 두 EXE 모두 먼저 시작한 프로세스 하나가 DB·트레이·전역 키를 소유한다. 두 번째 실행은 명령 수락 여부를 받고 종료한다. 수락 이후의 스캔·감상 결과는 해당 창에서 확인한다.
+- `MainWindow.Launch`가 등록된 소스와 정규화한 파일 경로를 확인한다. 여러 분류가 일치하면 사용자 선택이 필요하다. 새 등록은 승인 후, 누락된 색인은 명시적 스캔 후 같은 항목으로 이어진다. 외부 요청으로 플래그를 바꿀 때는 연결 대상, 파일 크기와 수정 시각 및 삭제 격리 상태를 다시 확인한다.
+- 파일 요청과 폴더 조회·등록은 종료 시 실제 완료를 기다린다. 감상 도중 관리 창에서 검색과 필터는 유지하고 편집·스캔과 새 세션은 막는다. 단독 재생 종료 시 관리 창을 연 적이 없으면 전체 종료를 사용한다. 저장 실패 후 재시도·복원도 같은 종료 경로를 따른다.
+- `SchemaV3.sql`은 항목별 기간 제외 만료 시각만 추가한다. 감상 기록과 재생 위치는 독립적이다. 후보 조회는 같은 읽기 트랜잭션에서 선택 범위의 만료값을 얻고 새 추첨 시점에 적용한다.
+- 파일명·즐겨찾기·최근 감상·랜덤 제외로 정렬한다. 분류 표시용 단일 쿼리는 세션용 ID 정렬을 생략한다. 백그라운드에서 행을 만들고 정렬한 뒤 한 번에 반영한다. 일반 즐겨찾기·영구 제외는 해당 행만 바꾸고, 새로고침과 겹치면 다시 읽는다. 기간 제외는 필터 밖의 행까지 포함해 다음 만료 시각에 갱신한다. 선택과 진행 위치는 파일 ID로 유지한다.
 
 ## T18A 네트워크·변경 감지 설계 (T18A-1~2 통합·T18A-3 PR #25 구현)
 

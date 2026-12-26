@@ -28,6 +28,14 @@ internal static class Program
             int code = 0;
             try
             {
+                if (args is [] or ["--updates"])
+                {
+                    await GitHubUpdateVerification.Run();
+                    await UpdateWindowVerification.Run();
+                }
+                if (args is ["--updates"]) return;
+                if (args is [] or ["--subtitles"]) await VerifySubtitles();
+                if (args is ["--subtitles"]) return;
                 if (args is [] or ["--folders"]) await FolderWorkflowVerification.Run();
                 if (args is ["--folders"]) return;
                 bool b1 = args is ["--b1"];
@@ -76,6 +84,102 @@ internal static class Program
         var deadline=DateTime.UtcNow.AddSeconds(45);
         while(!condition()) { if(DateTime.UtcNow>deadline) throw new TimeoutException("UI condition"); await Task.Delay(50); }
     }
+    private static async Task VerifySubtitles()
+    {
+        string root = Directory.CreateTempSubdirectory("rmm-subtitles-").FullName;
+        try
+        {
+            string path = Path.Combine(root, "video.mp4");
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "silent.mp4"), path);
+            await File.WriteAllTextAsync(Path.ChangeExtension(path, ".ko.srt"),
+                "1\n00:00:00,500 --> 00:00:04,000\n한글 자막\n\n2\n00:00:04,500 --> 00:00:05,900\n다음 자막\n");
+            using var db = LibraryDatabase.Open(Path.Combine(root, "library.db"));
+            var category = new Category(Guid.NewGuid(), "Video", MediaType.Video);
+            db.SaveCategory(category);
+            db.AddSource(new CategorySource(Guid.NewGuid(), category.Id, root, root.ToUpperInvariant()));
+            bool rejectAccess = false;
+            var access = new ViewingAccess(db,
+                observe: (path, _) => Task.FromResult(StorageObservation.Classify(path, MappingLookup.NotMapped,
+                    localDriveType: true, device: "test-device", volume: "test-volume")),
+                accessible: (_, _) => rejectAccess ? Task.FromException(new IOException("temporary denial")) : Task.CompletedTask);
+            var file = new FileInfo(path);
+            var item = new MediaItem(Guid.NewGuid(), category.Id, category.MediaType, path, path.ToUpperInvariant(),
+                file.Length, file.LastWriteTimeUtc.Ticks);
+            db.ApplyObservedItems([item], []);
+            var window = new ViewingWindow(db, initialManualItemId: item.Id, access: access) { ShowActivated = false };
+            try
+            {
+                window.Show();
+                var controls = (FrameworkElement)window.FindName("VideoControls");
+                var files = (ComboBox)window.FindName("ExternalSubtitles");
+                var tracks = (ComboBox)window.FindName("SubtitleTracks");
+                var status = (TextBlock)window.FindName("Status");
+                await Wait(() => window.Current?.Video is not null && controls.IsEnabled);
+                var video = window.Current!.Video!;
+                var visit = window.Current.VideoVisit;
+                int id = video.SelectedSubtitleTrack(visit);
+                Check(id >= 0 && files.Items.Count == 1, "one automatic external subtitle");
+                video.SetMuted(visit, true);
+                Check(await video.SeekAsync(visit, 1500), "seek into a subtitle");
+                await Wait(() => video.CaptureProgress(visit).VideoPositionMs is >= 1750 and < 3500);
+                video.SetPaused(visit, true);
+                await Wait(() => video.Snapshot(visit).State == LibVLCSharp.Shared.VLCState.Paused);
+                Check(video.SetRate(visit, .5f), "paused speed change");
+                var player = (LibVLCSharp.Shared.MediaPlayer)typeof(PreparedVideo)
+                    .GetField("player", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(video)!;
+                async Task<bool> WaitForCaption(bool expected)
+                {
+                    // silent.mp4 has a solid blue background. Inspect native frames, not just the active track.
+                    for (int i = 0; i < 8; i++)
+                    {
+                        await Task.Delay(100);
+                        string png = Path.Combine(root, Guid.NewGuid() + ".png");
+                        if (!player.TakeSnapshot(0, png, 0, 0)) throw new Exception("native subtitle snapshot failed");
+                        if (!File.Exists(png)) continue;
+                        using var image = SKBitmap.Decode(png) ?? throw new Exception("subtitle snapshot could not be decoded");
+                        bool visible = image.Pixels.Skip(image.Width * image.Height / 2).Any(p => p.Red > 150 && p.Green > 150);
+                        if (visible == expected) return true;
+                    }
+                    return false;
+                }
+                Check(await WaitForCaption(true), "paused fixture shows initial cue");
+                long? position = video.CaptureProgress(visit).VideoPositionMs;
+                bool cleared = true, selected = true, restored = true;
+                for (int i = 0; i < 3; i++)
+                {
+                    await ClickOnAndWait(window, "자막 끄기", () => controls.IsEnabled);
+                    Check(video.SelectedSubtitleTrack(visit) < 0 && await WaitForCaption(false), "subtitle off removes cue");
+                    cleared &= files.SelectedIndex == -1 && status.Text == "자막을 껐습니다.";
+                    if (i == 1)
+                    {
+                        rejectAccess = true;
+                        files.SelectedIndex = 0;
+                        await Wait(() => controls.IsEnabled);
+                        rejectAccess = false;
+                        Check(files.SelectedIndex < 0 && video.SelectedSubtitleTrack(visit) < 0,
+                            "access failure rolls back the selection so the same file can be retried");
+                    }
+                    if (i < 2) files.SelectedIndex = 0;
+                    else tracks.SelectedItem = video.SubtitleTracks(visit).Single(t => t.Id == id);
+                    await Wait(() => controls.IsEnabled);
+                    selected &= video.SelectedSubtitleTrack(visit) == id && files.SelectedIndex == 0
+                        && tracks.SelectedItem is LibVLCSharp.Shared.Structures.TrackDescription track
+                        && track.Id == id && status.Text.Contains("video.ko.srt");
+                    restored &= await WaitForCaption(true);
+                    var after = video.Snapshot(visit);
+                    Check(after.State == LibVLCSharp.Shared.VLCState.Paused && after.Progress.VideoPositionMs == position
+                        && after.Muted && after.Rate == .5f && after.Visit == visit && db.GetHistory(item.Id).Count == 0,
+                        "subtitle changes preserve pause, position, mute, speed and visit");
+                }
+                Check(cleared && selected && restored,
+                    $"subtitle off clears selection and status={cleared}, same file or track reselects={selected}, current cue returns={restored}");
+            }
+            finally { await window.RequestCloseAsync(); }
+            Check(db.GetHistory(item.Id).Count == 1, "subtitle test saves one visit on close");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static async Task Verify(Grid surface, bool b1, bool w1 = false)
     {
         string root = Path.Combine(Path.GetTempPath(), "rmm-t11-" + Guid.NewGuid());
@@ -378,8 +482,9 @@ internal static class Program
             var options = main.Viewing!;
             var days = (TextBox)options.FindName("Days");
             var saveOptions = (Button)options.FindName("SaveOptions");
-            Check(options.Owner == main && days.IsVisible && options.Current is null && options.Coordinator.View.Pending is null,
-                "W3 settings open before playback with no visit");
+            Check(options.Owner is null && main.LibraryPane.IsEnabled && days.IsVisible &&
+                options.Current is null && options.Coordinator.View.Pending is null,
+                "W3 settings open independently before playback with no visit");
             options.Width = options.MinWidth;
             options.Height = options.MinHeight;
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
@@ -474,7 +579,7 @@ internal static class Program
             Check(main.Viewing == view && view.Coordinator.View.Pending == pending && db.GetHistory(comic.Id).Count == 0,
                 "W1 duplicate click and Loaded do not replace Pending");
             Check((await scans.ScanCategoryAsync(comic.CategoryId)).Status == LibraryScanStatus.Cancelled,
-                "W1 modal retains scan exclusion");
+                "W1 independent player retains scan exclusion");
             await view.RequestCloseAsync();
             await Wait(() => main.Viewing is null);
             Check(!scanWait.IsVisible, "W2 clears the wait message after viewing");

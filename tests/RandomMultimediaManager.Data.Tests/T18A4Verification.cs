@@ -1,5 +1,6 @@
 using System.IO;
 using RandomMultimediaManager.App.Data;
+using RandomMultimediaManager.App.Scanning;
 using RandomMultimediaManager.App.Sessions;
 using RandomMultimediaManager.Core;
 
@@ -163,7 +164,16 @@ internal static class T18A4Verification
             offline = true; Check(!await Available(), "disconnect invalidates generation");
             offline = false; Check(!await Available(), "same confirmation cannot approve observed reconnection");
             generation = 2; Check(await Available(), "new explicit confirmation releases connection suppression");
+            var old = await access.CheckAsync(source.RootPath, CancellationToken.None);
+            generation = 3;
+            Check(!access.IsCurrent(old) && !await access.RecheckAsync(source.RootPath, old, CancellationToken.None),
+                "changed confirmation generation rejects the old ticket even at the same binding revision");
+            var current = await access.CheckAsync(source.RootPath, CancellationToken.None);
+            Check(access.IsCurrent(current) && await access.RecheckAsync(source.RootPath, current, CancellationToken.None),
+                "new ticket uses the new confirmation generation");
         });
+        foreach (string fault in new[] { "probe", "provider", "lost-provider", "offline" })
+            await Scenario("N06 Unknown folder confirmation after " + fault, f => VerifyFolderConfirmation(f, fault));
         await Scenario("N09 late Ready discarded; actual release keeps Busy and shutdown drain", async f =>
         {
             await f.C.OpenManualAsync(Guid.NewGuid(), f.A.Id);
@@ -220,6 +230,95 @@ internal static class T18A4Verification
             await f.C.LeaveAsync(Guid.NewGuid());
         });
     }
+
+    static async Task VerifyFolderConfirmation(Fixture f, string fault)
+    {
+        var source = f.Db.AddSource(new(Guid.NewGuid(), f.Category.Id, @"R:\media", @"R:\MEDIA"));
+        var other = f.Db.AddSource(new(Guid.NewGuid(), f.Category.Id, @"S:\media", @"S:\MEDIA"));
+        var folder = WindowsPath.Normalize(@"R:\media\자료");
+        var nested = f.Db.AddSource(new(Guid.NewGuid(), f.Category.Id, folder.Path, folder.PathKey));
+        var file = WindowsPath.Normalize(folder.Path + @"\01.mp4");
+        f.Db.ApplyObservedItems([new(Guid.NewGuid(), f.Category.Id, MediaType.Video, file.Path, file.PathKey, 1, 1)], []);
+        var normal = StorageObservation.Classify(source.RootPath, MappingLookup.Failed, provider: "virtual");
+        var sibling = StorageObservation.Classify(other.RootPath, MappingLookup.Failed, provider: "virtual");
+        string? failure = null;
+        Task<StorageObservation> Observe(string path, CancellationToken _) =>
+            path == other.RootPath ? Task.FromResult(sibling) : failure switch
+            {
+                "probe" => Task.FromException<StorageObservation>(new IOException("connection failed")),
+                "provider" => Task.FromResult(normal with { Provider = "changed" }),
+                "lost-provider" => Task.FromResult(normal with { Provider = null }),
+                "cancel" => Task.FromCanceled<StorageObservation>(new CancellationToken(true)),
+                _ => Task.FromResult(normal)
+            };
+        using var cancelled = new CancellationTokenSource();
+        Task Access(string path, CancellationToken _)
+        {
+            if (failure == "late-cancel") cancelled.Cancel();
+            if (failure == "offline" && path == source.RootPath) return Task.FromException(new IOException("offline"));
+            if (failure == "missing" && path == file.Path) return Task.FromException(new FileNotFoundException());
+            if (failure == "denied" && path == file.Path) return Task.FromException(new UnauthorizedAccessException());
+            return Task.CompletedTask;
+        }
+        var scans = new ScanCoordinator(f.Db, observe: Observe,
+            collect: (_, _, _, _, _) => throw new Exception("unexpected scan"),
+            createWatcher: _ => throw new Exception("unexpected watcher"));
+        ViewingAccess Window() => new ViewingAccess(f.Db, scans, observe: Observe, accessible: Access);
+        try
+        {
+            await scans.ConfirmBindingAsync(source.Id);
+            await scans.ConfirmBindingAsync(other.Id);
+            var binding = f.Db.GetStorageBinding(source.RootPath)!;
+            var access = Window();
+            ViewingAccess.Ticket ticket;
+            async Task<bool> Available() => (await access.AvailableSourcesAsync([source], CancellationToken.None)).Contains(source.Id);
+            using (await scans.EnterExclusiveAsync())
+            {
+                ticket = await access.CheckAsync(file.Path, CancellationToken.None);
+                var unaffected = await access.CheckAsync(other.RootPath, CancellationToken.None);
+                failure = "cancel";
+                try { await Available(); throw new Exception("cancel ignored"); }
+                catch (OperationCanceledException) { }
+                failure = "late-cancel";
+                try { await access.AvailableSourcesAsync([source], cancelled.Token); throw new Exception("late cancel ignored"); }
+                catch (OperationCanceledException) { }
+                failure = "missing";
+                try { await access.CheckAsync(file.Path, CancellationToken.None); throw new Exception("missing file accepted"); }
+                catch (FileNotFoundException) { }
+                failure = "denied";
+                try { await access.CheckAsync(file.Path, CancellationToken.None); throw new Exception("denied file accepted"); }
+                catch (UnauthorizedAccessException) { }
+                Check(access.IsCurrent(ticket) && await Available(), "file errors preserve a reachable root");
+                failure = "offline";
+                var reachable = await access.AvailableSourcesAsync([source, nested], CancellationToken.None);
+                Check(reachable.SetEquals([nested.Id]) && access.IsCurrent(ticket), "cancel and partial access preserve confirmation");
+
+                failure = fault;
+                Check(!await Available(), "disconnected source blocked");
+                failure = null;
+                Check(!access.IsCurrent(ticket) && scans.ConfirmedDeletionGeneration(binding) is null,
+                    "discard both viewing ticket and process confirmation");
+                Check(!await Available() && access.IsCurrent(unaffected), "only the affected root requires confirmation");
+                Check(scans.GetAccess(source.Id) == SourceAccessState.Unconfirmed
+                    && scans.GetAccess(nested.Id) == SourceAccessState.Unconfirmed
+                    && scans.GetAccess(other.Id) == SourceAccessState.Available, "confirmation is scoped to one root");
+            }
+            using (await scans.EnterExclusiveAsync())
+            {
+                var reopened = new SessionCoordinator(f.Db, f.P, access: Window());
+                var result = await reopened.StartFolderAsync(Guid.NewGuid(), [f.Category.Id], folder);
+                Check(result.Status == SessionStatus.ConnectionUnavailable && f.P.Calls == 0,
+                    "new folder window cannot reuse stale confirmation");
+            }
+            await scans.ConfirmBindingAsync(source.Id);
+            Check(scans.GetAccess(source.Id) == SourceAccessState.Available
+                && scans.GetAccess(nested.Id) == SourceAccessState.Unknown, "no stale warning or assumed access for an untested sibling");
+            using (await scans.EnterExclusiveAsync())
+                Check(await Available() && !access.IsCurrent(ticket), "explicit confirmation restores access without reviving old ticket");
+        }
+        finally { await scans.CloseAsync(); }
+    }
+
     sealed class Fixture : IDisposable
     {
         readonly string root = Path.Combine(Path.GetTempPath(), "rmm-t18a4-" + Guid.NewGuid());

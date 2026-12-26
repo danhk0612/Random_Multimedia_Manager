@@ -13,6 +13,7 @@ public partial class FolderSetupView : UserControl
 {
     private string suggestedName = "";
     private bool playAfterScan;
+    private bool fileRequest;
     internal event Action? Submit;
     internal event Action? Cancel;
     internal event Action? Return;
@@ -21,16 +22,21 @@ public partial class FolderSetupView : UserControl
 
     public FolderSetupView() => InitializeComponent();
 
-    internal void Begin(IEnumerable<Category> categories, WindowsPath? folder, bool play)
+    internal void Begin(IEnumerable<Category> categories, WindowsPath? folder, bool play,
+        MediaType? preferredType = null, string? requestedFile = null)
     {
         playAfterScan = play;
+        fileRequest = requestedFile is not null;
+        FolderPath.IsReadOnly = fileRequest;
+        Choose.IsEnabled = Comic.IsEnabled = Video.IsEnabled = !fileRequest;
+        StartAvailable.Content = fileRequest ? "선택한 파일로 계속" : "감상 시작";
         Heading.Text = playAfterScan ? "이 폴더에서 랜덤 감상" : "폴더 추가";
         Introduction.Text = playAfterScan
             ? "아직 활성 분류에 연결되지 않은 폴더입니다. 분류에 등록하고 스캔한 뒤 감상 기록을 저장합니다."
             : "분류를 새로 만들거나 기존 분류에 연결하세요. 선택한 종류의 파일만 목록에 추가합니다.";
         Destination.Items.Clear();
         Destination.Items.Add(new ComboBoxItem { Content = "새 분류 만들기" });
-        foreach (var category in categories.Where(c => c.IsEnabled))
+        foreach (var category in categories.Where(c => c.IsEnabled && (!fileRequest || c.MediaType == preferredType)))
         {
             string kind = category.MediaType == MediaType.Comic ? "만화" : "영상";
             Destination.Items.Add(new ComboBoxItem { Tag = category, Content = $"{category.Name}  ·  {kind}" });
@@ -39,15 +45,26 @@ public partial class FolderSetupView : UserControl
         if (!play && Destination.Items.Count == 1)
             Introduction.Text = "감상할 폴더와 파일 종류를 고르세요. 분류 이름은 나중에 바꿀 수 있습니다.";
         Destination.SelectedIndex = 0;
-        Recursive.IsChecked = Comic.IsChecked = true;
+        Recursive.IsChecked = true;
+        if (preferredType == MediaType.Video) Video.IsChecked = true;
+        else Comic.IsChecked = true;
+        if (requestedFile is not null)
+        {
+            Heading.Text = "먼저 폴더를 분류에 등록하세요";
+            Introduction.Text = $"{requestedFile}\n폴더를 등록하고 스캔한 뒤 선택한 파일에만 요청을 적용합니다.";
+        }
         CategoryName.Clear();
         suggestedName = "";
         FolderPath.Text = folder?.Path ?? "";
+        FolderPath.ToolTip = fileRequest ? folder?.Path : null;
+        if (fileRequest) FolderPath.CaretIndex = FolderPath.Text.Length;
         SuggestName();
         Scroll.ScrollToTop();
         ShowResult("", registered: false);
         if (folder is null) Choose.Focus();
         else if (ChooseCategory.IsVisible) Destination.Focus();
+        else if (fileRequest) CategoryName.Focus();
+        else if (preferredType == MediaType.Video) Video.Focus();
         else Comic.Focus();
     }
 
@@ -82,7 +99,8 @@ public partial class FolderSetupView : UserControl
         Manage.Visibility = registered ? Visibility.Visible : Visibility.Collapsed;
         Back.IsEnabled = true;
         Fields.IsEnabled = !registered;
-        Confirm.Content = registered ? "스캔 다시 시도" : playAfterScan ? "등록하고 랜덤 감상" : "등록하고 스캔";
+        Confirm.Content = registered ? "스캔 다시 시도" : fileRequest ? "등록하고 계속"
+            : playAfterScan ? "등록하고 랜덤 감상" : "등록하고 스캔";
         Status.Text = message;
     }
 

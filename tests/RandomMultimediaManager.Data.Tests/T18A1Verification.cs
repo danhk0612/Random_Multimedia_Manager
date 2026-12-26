@@ -95,7 +95,7 @@ internal static class T18A1Verification
             }
             using (var db = LibraryDatabase.Open(file)) Check(db.GetProgress(Guid.Parse(item))!.Position.VideoPositionMs == 500, "restart progress");
             using var check = Connect(file);
-            Check(Number(check, "PRAGMA user_version") == 2, "version");
+            Check(Number(check, "PRAGMA user_version") == 3, "version");
             foreach (var table in tables) Check(Dump(check, table) == before[table], "preserve " + table);
             return Task.CompletedTask;
         });
@@ -111,11 +111,11 @@ internal static class T18A1Verification
                 Sql(c, "DROP TABLE SourceRefreshPolicy;");
             }
             using (var db = LibraryDatabase.Open(file)) { }
-            using (var c = Connect(file)) Sql(c, "PRAGMA user_version=3;");
+            using (var c = Connect(file)) Sql(c, "PRAGMA user_version=4;");
             byte[] original = File.ReadAllBytes(file);
             Reject(() => { using var db = LibraryDatabase.Open(file); });
             Check(original.SequenceEqual(File.ReadAllBytes(file)), "higher version unchanged");
-            using (var c = Connect(file)) Sql(c, "PRAGMA user_version=2; PRAGMA ignore_check_constraints=ON; UPDATE AppSettings SET ResumeMode='Bad';");
+            using (var c = Connect(file)) Sql(c, "PRAGMA user_version=3; PRAGMA ignore_check_constraints=ON; UPDATE AppSettings SET ResumeMode='Bad';");
             Reject(() => { using var db = LibraryDatabase.Open(file); });
             return Task.CompletedTask;
         });

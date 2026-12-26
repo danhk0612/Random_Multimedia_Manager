@@ -19,6 +19,9 @@ internal static class Program
             try
             {
                 if (args is ["--b2"]) await MeasureRuntimeAsync(surface);
+                else if (args is ["--h264"] or ["--h264", _])
+                    await CheckH264ReleaseAsync(surface, args.Length == 2 ? args[1]
+                        : Path.Combine(AppContext.BaseDirectory, "Fixtures", "silent.mp4"));
                 else await RunAsync(surface, args);
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); code = 1; }
@@ -79,6 +82,52 @@ internal static class Program
             await Task.Delay(1800);
             Sample("released");
             Console.WriteLine("PASS B2 100 video activations, removals and exclusive opens");
+        }
+        finally { File.Delete(copy); }
+    }
+
+    private static async Task CheckH264ReleaseAsync(Grid surface, string source)
+    {
+        // Reproduce the paused hand-off when switching files or returning to the library.
+        const int repetitions = 64;
+        string copy = Path.Combine(Path.GetTempPath(), $"rmm-h264-{Guid.NewGuid():N}.mp4");
+        File.Copy(source, copy);
+        try
+        {
+            var session = Guid.NewGuid();
+            var item = Guid.NewGuid();
+            int accelerated = 0;
+            for (int i = 1; i <= repetitions; i++)
+            {
+                var operation = new VideoOperation(session, Guid.NewGuid(), item);
+                var result = await PreparedVideo.PrepareAsync(surface, operation, copy,
+                    PlaybackProgress.Video(0), true, CancellationToken.None);
+                var video = result.Video ?? throw new InvalidOperationException($"H.264 {i}: {result.Error}");
+                await using (video)
+                {
+                    var visit = new VideoVisit(operation, Guid.NewGuid());
+                    video.Activate(visit, 0, true);
+                    long start = video.CaptureProgress(visit).VideoPositionMs!.Value;
+                    await Task.Delay(1100);
+                    var snapshot = video.Snapshot(visit);
+                    if (snapshot.State != VLCState.Playing || snapshot.Error != null || !video.AppMuted ||
+                        video.PreparedVideoBlocks == 0 ||
+                        snapshot.Progress.VideoPositionMs is not long now || now <= start + 250)
+                        throw new InvalidOperationException($"H.264 {i}: expected muted playback and clock progress");
+                    if (video.Diagnostics.Any(line => line.Contains("Using D3D11VA", StringComparison.OrdinalIgnoreCase)))
+                        accelerated++;
+                    video.SetPaused(visit, true);
+                    video.SetMuted(visit, true);
+                }
+                var failure = video.Diagnostics.FirstOrDefault(line =>
+                    line.Contains("hardware acceleration picture allocation failed", StringComparison.OrdinalIgnoreCase));
+                if (failure != null) throw new InvalidOperationException($"H.264 {i}: {failure}");
+                if (surface.Children.Count != 0) throw new InvalidOperationException($"H.264 {i}: retained video surface");
+                using (File.Open(copy, FileMode.Open, FileAccess.Read, FileShare.None)) { }
+                if (i % 8 == 0) Console.WriteLine($"H.264 {i} paused releases, D3D11VA observed {accelerated}");
+            }
+            Console.WriteLine($"PASS H.264 {repetitions} paused releases, D3D11VA observed {accelerated}/{repetitions}");
+            if (accelerated == 0) Console.WriteLine("SKIP D3D11VA-specific verification: no hardware evidence");
         }
         finally { File.Delete(copy); }
     }

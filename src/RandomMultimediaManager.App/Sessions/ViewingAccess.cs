@@ -14,10 +14,23 @@ public sealed class ViewingAccess
     private readonly Func<string, CancellationToken, Task> accessible;
     private readonly Func<StorageBinding, long?> confirmed;
     private readonly Func<bool> closing;
+    private readonly Action<StorageBinding, long>? invalidateConfirmation;
     private readonly Dictionary<string, BindingVerification> roots = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (long Revision, long? Generation)> disconnected = new(StringComparer.Ordinal);
 
-    public sealed record Ticket(StorageBinding Binding, long Generation);
+    public sealed record Ticket(StorageBinding Binding, long Generation)
+    {
+        internal long? ConfirmationGeneration { get; init; }
+    }
+
+    internal ViewingAccess(LibraryDatabase database, ScanCoordinator scans,
+        Func<string, CancellationToken, Task<StorageObservation>>? observe = null,
+        Func<string, CancellationToken, Task>? accessible = null)
+        : this(database, scans.ConfirmedDeletionGeneration, () => scans.IsClosing, observe, accessible)
+    {
+        invalidateConfirmation = scans.InvalidateViewingConfirmation;
+    }
+
     public ViewingAccess(LibraryDatabase database, Func<StorageBinding, long?>? confirmed = null,
         Func<bool>? closing = null,
         Func<string, CancellationToken, Task<StorageObservation>>? observe = null,
@@ -43,11 +56,16 @@ public sealed class ViewingAccess
             if (closing()) throw new OperationCanceledException();
             var binding = bindings.SingleOrDefault(b => b.RootKey == group.Key);
             if (binding is null) continue;
+            var confirmation = binding.RequiresConfirmation ? confirmed(binding) : null;
             Ticket? ticket;
-            try { ticket = await VerifyAsync(group.First().RootPath, binding, token); }
+            try { ticket = await VerifyAsync(group.First().RootPath, binding, confirmation, token); }
             catch (OperationCanceledException) { throw; }
-            catch { continue; }
-            if (ticket is null) continue;
+            catch { ticket = null; }
+            if (ticket is null)
+            {
+                Invalidate(binding, confirmation, token);
+                continue;
+            }
             var observed = new List<Guid>();
             foreach (var source in group)
             {
@@ -61,7 +79,9 @@ public sealed class ViewingAccess
                 catch (OperationCanceledException) { throw; }
                 catch { /* A failed nested source does not invalidate an accessible sibling. */ }
             }
-            if (observed.Count == 0) Invalidate(ticket.Binding);
+            token.ThrowIfCancellationRequested();
+            if (closing()) throw new OperationCanceledException();
+            if (observed.Count == 0) Invalidate(ticket.Binding, confirmation, token);
             else if (IsCurrent(ticket)) available.UnionWith(observed);
         }
         return available;
@@ -73,9 +93,11 @@ public sealed class ViewingAccess
         if (closing()) throw new OperationCanceledException();
         var binding = await Task.Run(() => database.GetStorageBinding(path))
             ?? throw new IOException("대상 바인딩이 없습니다.");
+        var confirmation = binding.RequiresConfirmation ? confirmed(binding) : null;
+        Ticket? ticket = null;
         try
         {
-            var ticket = await VerifyAsync(path, binding, token)
+            ticket = await VerifyAsync(path, binding, confirmation, token)
                 ?? throw new IOException("연결 대상이 변경됐거나 동일 대상 확인이 필요합니다.");
             await accessible(path, token);
             token.ThrowIfCancellationRequested();
@@ -83,10 +105,31 @@ public sealed class ViewingAccess
             return ticket;
         }
         catch (OperationCanceledException) { throw; }
-        catch { Invalidate(binding); throw; }
+        catch (Exception error)
+        {
+            // A missing or denied item on a still reachable drive is a per-file failure.
+            if (ticket is null || !ticket.Binding.RequiresConfirmation
+                || error is not (FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException)
+                || !await RootStillAccessibleAsync(path, ticket, token))
+                Invalidate(binding, confirmation, token);
+            throw;
+        }
     }
 
-    private async Task<Ticket?> VerifyAsync(string path, StorageBinding binding, CancellationToken token)
+    private async Task<bool> RootStillAccessibleAsync(string path, Ticket ticket, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var target = WindowsPath.Normalize(path);
+        if (target.PathKey == target.RootKey || !IsCurrent(ticket)) return false;
+        try { await accessible(target.Root, token); }
+        catch (OperationCanceledException) { throw; }
+        catch { return false; }
+        token.ThrowIfCancellationRequested();
+        return IsCurrent(ticket);
+    }
+
+    private async Task<Ticket?> VerifyAsync(string path, StorageBinding binding, long? confirmation,
+        CancellationToken token)
     {
         if (closing()) throw new OperationCanceledException();
         var evidence = await observe(path, token);
@@ -98,16 +141,17 @@ public sealed class ViewingAccess
         if (!roots.TryGetValue(binding.RootKey, out var verification) || verification.Binding != binding)
             roots[binding.RootKey] = verification = new(binding);
         long generation = verification.Generation;
-        long? confirmation = confirmed(binding);
         bool userConfirmed = confirmation is not null && (!disconnected.TryGetValue(binding.RootKey, out var old)
             || old != (binding.Revision, confirmation));
         if (!verification.Observe(generation, evidence, userConfirmed)) return null;
-        return new(binding, generation);
+        return new(binding, generation) { ConfirmationGeneration = confirmation };
     }
 
     public bool IsCurrent(Ticket ticket) => !closing()
         && roots.TryGetValue(ticket.Binding.RootKey, out var verification)
         && verification.Binding == ticket.Binding
+        && (!ticket.Binding.RequiresConfirmation || (ticket.ConfirmationGeneration is long confirmation
+            && confirmed(ticket.Binding) == confirmation))
         && verification.CanAccess(ticket.Binding.RootKey, ticket.Generation)
         && database.GetStorageBinding(ticket.Binding.RootKey) == ticket.Binding;
 
@@ -117,9 +161,15 @@ public sealed class ViewingAccess
         var after = await CheckAsync(path, token);
         return after == ticket && IsCurrent(ticket);
     }
-    private void Invalidate(StorageBinding binding)
+
+    private void Invalidate(StorageBinding binding, long? confirmation, CancellationToken token)
     {
-        if (roots.TryGetValue(binding.RootKey, out var verification)) verification.Invalidate();
-        if (binding.RequiresConfirmation) disconnected[binding.RootKey] = (binding.Revision, confirmed(binding));
+        token.ThrowIfCancellationRequested();
+        if (closing()) throw new OperationCanceledException();
+        if (roots.TryGetValue(binding.RootKey, out var verification) && verification.Binding == binding)
+            verification.Invalidate();
+        if (!binding.RequiresConfirmation || confirmation is not long generation) return;
+        disconnected[binding.RootKey] = (binding.Revision, generation);
+        invalidateConfirmation?.Invoke(binding, generation);
     }
 }

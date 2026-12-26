@@ -8,6 +8,7 @@
         FontSize="14" Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}">
     <Window.Resources>
         <local:SameCategoryConverter x:Key="SameCategory"/>
+        <BooleanToVisibilityConverter x:Key="ShowReleaseNotes"/>
         <Style TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"/>
             <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"/>
@@ -145,9 +146,35 @@
                                 <Separator/>
                                 <MenuItem Header="만화 뷰어" Click="OpenComicViewer"/>
                                 <MenuItem Header="영상 재생 진단" Click="OpenVideoValidation"/>
+                                <Separator/>
+                                <MenuItem x:Name="CheckUpdates" Header="업데이트 확인…" Click="CheckForUpdates" IsEnabled="False"/>
+                                <MenuItem x:Name="CheckOnStartup" Header="시작할 때 업데이트 확인" IsCheckable="True"
+                                          IsEnabled="False" ToolTip="관리 창을 처음 열 때 GitHub에서 새 버전을 확인합니다."/>
                             </ContextMenu>
                         </Button.ContextMenu>
                     </Button>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+        <Border x:Name="UpdatePanel" DockPanel.Dock="Top" Visibility="Collapsed" Padding="16,8"
+                BorderThickness="0,0,0,1" BorderBrush="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,3,0,0">
+                    <ToggleButton x:Name="ReleaseChanges" Content="변경 내용" Visibility="Collapsed"
+                                  MinHeight="32" Padding="12,5" Margin="0,0,8,0"/>
+                    <Button x:Name="UpdateAction" Click="AcceptUpdate" Visibility="Collapsed" Margin="0,0,8,0"/>
+                    <Button x:Name="DismissUpdate" Click="DismissUpdatePanel" Content="닫기"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="UpdateStatus" AutomationProperties.LiveSetting="Polite"
+                               TextWrapping="Wrap" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="UpdateDetail" TextWrapping="Wrap" FontSize="13" Margin="0,2,0,0" Visibility="Collapsed"/>
+                    <ProgressBar x:Name="DownloadProgress" AutomationProperties.Name="설치 파일 다운로드"
+                                 Height="5" Margin="0,6,0,2" Visibility="Collapsed" Maximum="100"/>
+                    <ScrollViewer MaxHeight="64" Margin="0,6,0,0" VerticalScrollBarVisibility="Auto"
+                                  Visibility="{Binding ElementName=ReleaseChanges, Path=IsChecked, Converter={StaticResource ShowReleaseNotes}}">
+                        <TextBlock x:Name="ReleaseNotes" TextWrapping="Wrap" FontSize="13" Margin="0,0,10,0"/>
+                    </ScrollViewer>
                 </StackPanel>
             </DockPanel>
         </Border>
@@ -156,6 +183,8 @@
         <ScrollViewer DockPanel.Dock="Bottom" VerticalScrollBarVisibility="Auto" MaxHeight="52" Focusable="False">
             <TextBlock x:Name="LifecycleStatus" Margin="16,4" FontSize="12" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
         </ScrollViewer>
+        <TextBlock x:Name="PlayerNotice" DockPanel.Dock="Top" Margin="16,6" Visibility="Collapsed"
+                   Text="감상 중입니다. 목록을 탐색할 수 있으며, 분류 변경과 스캔은 감상을 마친 뒤 가능합니다." TextWrapping="Wrap"/>
         <Grid>
             <DockPanel x:Name="LibraryPane" AllowDrop="True" PreviewDragOver="LibraryDragOver" PreviewDrop="LibraryDrop">
                 <TextBlock x:Name="FolderWait" DockPanel.Dock="Top" Margin="16,8" Visibility="Collapsed"
@@ -258,9 +287,53 @@
             <DockPanel x:Name="ManagementPane" Visibility="Collapsed">
                 <DockPanel DockPanel.Dock="Top" Margin="16,12,16,0">
                     <Button x:Name="BackToLibrary" DockPanel.Dock="Right" Content="라이브러리로 돌아가기" Click="CloseManagement"/>
+                    <Button x:Name="ManagedRandom" DockPanel.Dock="Right" Content="이 분류만 랜덤" Margin="0,0,8,0"
+                            Click="StartManagedCategory" ToolTip="저장된 분류로 감상을 시작합니다. 편집 중인 내용은 유지됩니다.">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                <Setter Property="IsEnabled" Value="False"/>
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding ElementName=CategoryEditor, Path=DataContext.SelectedCategory.IsEnabled}" Value="True"/>
+                                            <Condition Binding="{Binding ElementName=CategoryEditor, Path=DataContext.IsScanning}" Value="False"/>
+                                            <Condition Binding="{Binding ElementName=CategoryEditor, Path=IsEnabled}" Value="True"/>
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="IsEnabled" Value="True"/>
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
                     <TextBlock Text="분류 관리" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/>
                 </DockPanel>
                 <views:CategoryEditorView x:Name="CategoryEditor"/>
+            </DockPanel>
+            <DockPanel x:Name="FileChoice" Visibility="Collapsed" Margin="24,16" MaxWidth="760" LastChildFill="True"
+                       PreviewKeyDown="FileChoiceKeyDown">
+                <TextBlock DockPanel.Dock="Top" Text="분류 선택" FontSize="20" FontWeight="SemiBold"/>
+                <TextBlock DockPanel.Dock="Top" x:Name="ChoiceFile" Margin="0,8,0,2" TextTrimming="CharacterEllipsis"
+                           FontWeight="SemiBold" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                <TextBlock DockPanel.Dock="Top" x:Name="ChoicePath" Margin="0,0,0,12" TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                    <Button x:Name="CancelChoice" Content="취소" Click="CancelFileChoice" Margin="0,0,8,0"/>
+                    <Button x:Name="ConfirmChoice" Style="{StaticResource Primary}" Click="ConfirmFileChoice" Content="계속"/>
+                </StackPanel>
+                <TextBlock DockPanel.Dock="Bottom" x:Name="ChoiceMessage" TextWrapping="Wrap" Margin="0,12,0,0"
+                           AutomationProperties.LiveSetting="Polite"/>
+                <ListBox x:Name="FileCategories" SelectionChanged="FileCategoryChanged" MinHeight="54"
+                         AutomationProperties.Name="파일을 처리할 분류" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Margin="6,4">
+                                <TextBlock Text="{Binding Category.Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding Source.RootPath}" TextTrimming="CharacterEllipsis" FontSize="13"
+                                           ToolTip="{Binding Source.RootPath}"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
             </DockPanel>
             <views:FolderSetupView x:Name="FolderSetup" Visibility="Collapsed"/>
         </Grid>

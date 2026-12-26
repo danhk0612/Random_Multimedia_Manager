@@ -40,6 +40,8 @@ D13으로 네트워크 지원 목표가 추가됐다. 아래는 T02/T05 런타�
 - 모든 시각은 UTC Unix milliseconds 정수. 표시만 현지 시각. 감상 시각 ViewedAtUtc는 **항목에서 벗어나는 전환을 저장하는 시각**이다. OpenedAtUtc는 방문 메모리 정보다.
 - 전역 HistoryExclusionDays 기본 7, 정수 0~36500. D일은 D×24시간이며 달력 날짜/DST 기준이 아니다.
 - 한 선택 명령에서 Now를 한 번 캡처한다. D>0이고 LastViewedAtUtc > Now-D×86400000이면 제외. 정확히 경계와 같으면 허용. 0이면 과거 기록 검사를 생략하지만 영구 제외와 세션 중복 방지는 유지한다. 미래 기록은 D>0에서 제외한다. 시계 역행 시 과거 기록을 수정하지 않는다.
+- 파일별 기간 제외는 적용 시각에 설정한 D일을 더해 `TemporaryExclusion.ExpiresAtUtc`에 저장한다. 항목 ID가 키다. 새 랜덤 추첨 시 `ExpiresAtUtc > Now`인 동안 제외하고 경계부터 허용한다. 사용자 해제 시 해당 행을 지운다. 만료한 행은 판정에서 무시하며 재적용 시 갱신한다.
+- 설정을 바꿔도 기존 만료 시각은 유지한다. 0일에는 새 기간 제외를 막되 기존 기간 해제는 허용한다. 최근 기록·기간·영구 제외가 겹치면 하나라도 유효한 동안 새 후보에서 제외한다. 수동 열기, Back, Forward와 현재 Pending은 건드리지 않는다.
 - 후보는 선택된 활성 분류의 항목 중 활성 소스 포함, Missing=false, IsRandomExcluded=false, 삭제 복구 격리 아님, 현재 세션 Seen에 없음인 항목으로 위 기간 조건을 적용한다.
 - 후보 ItemId별 균등 선택. 다중 분류의 같은 PathKey도 서로 다른 항목으로 각각 후보가 된다. 분류 균등·즐겨찾기 가중치/랜덤 필터·기간 override는 없다.
 - 추첨 후 파일 존재와 열기를 확인한다. 실패하면 기록/Seen/경로에 추가하지 않고 현재 감상을 유지한다. 한 명령에서 다른 후보를 자동 연쇄 시도하지 않는다.
@@ -94,6 +96,7 @@ VisitId는 ViewHistory와 VisitCommit PK로 사용해 저장 재시도 중 중�
 |---|---|---|
 | IsFavorite | 분류별 Item 선호 | 랜덤 확률·기간·기록 불변 |
 | IsRandomExcluded | 분류별 신규 랜덤 제외, 해제 가능 | 수동/Back/Forward 열기 가능 |
+| TemporaryExclusion | 분류 항목별 랜덤 제외 만료 시각 | 감상 기록·진행을 쓰지 않는다. 영구 제외와 별개로 해제한다. |
 | SuppressHistory | 현재 Visit 1회 기록 억제 | 과거 기록·진행 불변, OFF로 되돌릴 수 있음 |
 | ViewHistory | 성공한 방문의 이탈 시 확정 | 마지막 시각만 기간 계산 |
 | PlaybackProgress | 분류별 마지막 위치 | 기록 유무와 무관 |
@@ -428,7 +431,7 @@ Closing과 감상 닫기가 서로 scan gate를 기다리는 순환을 만들지
 
 ### 7. 모델·migration 및 T18A-1 구현 계약
 
-기존 SchemaV1.sql은 변경하지 않았다. T18A-1은 SchemaV2.sql과 같은 transaction 안의 루트 추출로 v1→v2를 적용한다. 신규 DB도 v1→v2 경로를 사용한다. 설정 두 bool만 추가하는 PR #21 안은 폐기한다.
+기존 SchemaV1.sql은 변경하지 않았다. T18A-1은 SchemaV2.sql과 같은 transaction 안의 루트 추출로 v1→v2를 적용한다. 현재 버전은 v3다. `SchemaV3.sql`은 기존 테이블과 저널 형식을 유지하면서 `MediaItem.Id`를 참조하는 기간 제외 테이블만 추가한다. 새 DB는 v1→v2→v3, 기존 v2는 v2→v3 순서로 같은 트랜잭션에서 이전한다. 검증이 실패하면 이전을 롤백한다. 상위 버전은 쓰기 전에 거부한다. 구버전은 v3를 읽지 못한다. 설정 두 bool만 추가하는 PR #21 안은 폐기한다.
 
 | 저장 위치 | 구현 필드/제약 | 의미 |
 |---|---|---|
