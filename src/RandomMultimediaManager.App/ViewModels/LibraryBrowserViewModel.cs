@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
@@ -7,6 +8,8 @@ using RandomMultimediaManager.App.Data;
 using RandomMultimediaManager.Core;
 
 namespace RandomMultimediaManager.App.ViewModels;
+
+internal enum LibrarySort { Name, Favorite, Recent, Excluded }
 
 public sealed record LibraryBooleanFilter(string Label, bool? Value);
 
@@ -55,7 +58,22 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
         new("감상 전체", null), new("감상 기록 있음", true), new("감상 기록 없음", false)
     ];
 
+    // One Reset for a new projection. Single-file updates still use the ordinary item notifications.
+    private sealed class FileRows : ObservableCollection<LibraryFileRow>
+    {
+        public void ReplaceAll(IEnumerable<LibraryFileRow> rows)
+        {
+            CheckReentrancy();
+            Items.Clear();
+            foreach (var row in rows) Items.Add(row);
+            OnPropertyChanged(new(nameof(Count)));
+            OnPropertyChanged(new("Item[]"));
+            OnCollectionChanged(new(NotifyCollectionChangedAction.Reset));
+        }
+    }
+
     private readonly LibraryDatabase database;
+    private readonly FileRows visibleRows = [];
     private readonly List<LibraryFileRow> categoryItems = [];
     private readonly object readGate = new();
     private readonly HashSet<Task> pendingReads = [];
@@ -75,10 +93,47 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
     public ObservableCollection<Category> Categories { get; } = [];
-    public ObservableCollection<LibraryFileRow> VisibleItems { get; } = [];
+    public ObservableCollection<LibraryFileRow> VisibleItems => visibleRows;
     public IReadOnlyList<LibraryBooleanFilter> FavoriteFilters => favoriteFilters;
     public IReadOnlyList<LibraryBooleanFilter> ExcludedFilters => excludedFilters;
     public IReadOnlyList<LibraryBooleanFilter> HistoryFilters => historyFilters;
+
+    internal LibrarySort SortColumn { get; private set; } = LibrarySort.Name;
+    internal bool SortDescending { get; private set; }
+
+    internal void SortBy(LibrarySort column)
+    {
+        if (exitRequested) return;
+        SortDescending = column == SortColumn ? !SortDescending : column != LibrarySort.Name;
+        SortColumn = column;
+        OnPropertyChanged(nameof(SortColumn));
+        OnPropertyChanged(nameof(SortDescending));
+        if (categoryItems.Count < 2) return;
+        categoryItems.Sort(CompareRows);
+        ApplyFilters();
+    }
+
+    private int CompareRows(LibraryFileRow left, LibraryFileRow right)
+    {
+        // A file with no history always follows the dated entries, even in oldest-first order.
+        if (SortColumn == LibrarySort.Recent && left.LastViewedAtUtc.HasValue != right.LastViewedAtUtc.HasValue)
+            return left.LastViewedAtUtc.HasValue ? -1 : 1;
+
+        int result = SortColumn switch
+        {
+            LibrarySort.Favorite => left.Item.IsFavorite.CompareTo(right.Item.IsFavorite),
+            LibrarySort.Recent => Nullable.Compare(left.LastViewedAtUtc, right.LastViewedAtUtc),
+            LibrarySort.Excluded => left.Item.IsRandomExcluded.CompareTo(right.Item.IsRandomExcluded),
+            _ => 0
+        };
+        if (result != 0) return SortDescending ? -result : result;
+
+        // Compare spans so sorting a large category does not allocate file names per comparison.
+        result = Path.GetFileName(left.Item.Path.AsSpan()).CompareTo(
+            Path.GetFileName(right.Item.Path.AsSpan()), StringComparison.OrdinalIgnoreCase);
+        if (result != 0) return SortColumn == LibrarySort.Name && SortDescending ? -result : result;
+        return StringComparer.OrdinalIgnoreCase.Compare(left.Item.Path, right.Item.Path);
+    }
 
     public Category? SelectedCategory
     {
@@ -99,9 +154,11 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
         get => selectedItem;
         set
         {
-            if (!Set(ref selectedItem, value)) return;
+            if (ReferenceEquals(selectedItem, value)) return;
+            selectedItem = value;
             Interlocked.Increment(ref progressVersion);
             SelectedProgressText = value is null ? "파일을 선택하세요." : "불러오는 중입니다.";
+            OnPropertyChanged();
             OnPropertyChanged(nameof(HasSelectedItem));
             OnPropertyChanged(nameof(CanOpenSelected));
             OnPropertyChanged(nameof(CanShowSelectedInExplorer));
@@ -109,7 +166,7 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
     }
 
     public bool HasSelectedItem => SelectedItem is not null;
-    public bool CanOpenSelected => SelectedItem?.CanOpen == true;
+    public bool CanOpenSelected => SelectedItem?.CanOpen == true && !exitRequested;
     public bool CanShowSelectedInExplorer => SelectedItem is { Item.IsMissing: false } && !exitRequested;
     public string SelectedProgressText { get => selectedProgressText; private set => Set(ref selectedProgressText, value); }
 
@@ -142,6 +199,19 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
     }
 
     public string StatusMessage { get => statusMessage; private set => Set(ref statusMessage, value); }
+
+    public bool HasFilters => SearchText.Length > 0 || SelectedFavoriteFilter.Value.HasValue ||
+        SelectedHistoryFilter.Value.HasValue || SelectedExcludedFilter.Value.HasValue;
+
+    internal void ResetFilters()
+    {
+        if (!HasFilters) return;
+        Set(ref searchText, string.Empty, nameof(SearchText));
+        Set(ref selectedFavoriteFilter, favoriteFilters[0], nameof(SelectedFavoriteFilter));
+        Set(ref selectedHistoryFilter, historyFilters[0], nameof(SelectedHistoryFilter));
+        Set(ref selectedExcludedFilter, excludedFilters[0], nameof(SelectedExcludedFilter));
+        ApplyFilters();
+    }
 
     public Task LoadCategoriesAsync() => exitRequested
         ? Task.CompletedTask : TrackRead(LoadCategoriesCoreAsync());
@@ -178,18 +248,15 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
             return;
         }
 
-        Guid? preserveId = SelectedItem?.Item.Id;
         StatusMessage = "파일 목록을 불러오는 중입니다.";
         try
         {
             var items = await Task.Run(() => database.GetLibraryItems(category.Id));
             if (exitRequested || requestVersion != loadVersion) return;
             categoryItems.Clear();
-            categoryItems.AddRange(items
-                .Select(row => new LibraryFileRow(row.Item, category.Name, row.LastViewedAtUtc))
-                .OrderBy(item => item.FileName, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(item => item.Item.Path, StringComparer.OrdinalIgnoreCase));
-            ApplyFilters(preserveId);
+            categoryItems.AddRange(items.Select(row => new LibraryFileRow(row.Item, category.Name, row.LastViewedAtUtc)));
+            categoryItems.Sort(CompareRows);
+            ApplyFilters(reloaded: true);
         }
         catch (Exception ex)
         {
@@ -230,6 +297,69 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
     }
 
     public void ReportMessage(string message) => StatusMessage = message;
+
+    internal async Task ToggleFlagAsync(LibraryFileRow row, bool favorite)
+    {
+        if (exitRequested || !row.CanOpen || !ReferenceEquals(SelectedItem, row)) return;
+        int version = loadVersion;
+        var updated = await Task.Run(() =>
+        {
+            var item = database.GetSessionItem(row.Item.Id);
+            if (item.IsMissing || item.Path != row.Item.Path || item.CategoryId != row.Item.CategoryId ||
+                database.GetDeletionIsolationSnapshot(includeCategories: true).IsCategoryBlocked(item.CategoryId))
+                throw new InvalidOperationException("파일 상태가 변경되었습니다. 목록을 새로고침하세요.");
+            if (favorite) database.SetFavorite(item.Id, !row.Item.IsFavorite);
+            else database.SetRandomExcluded(item.Id, !row.Item.IsRandomExcluded);
+            return row with { Item = database.GetSessionItem(item.Id) };
+        });
+
+        if (exitRequested || SelectedCategory?.Id != row.Item.CategoryId) return;
+        if (version != loadVersion)
+        {
+            await RefreshAsync();
+            return;
+        }
+
+        // Keep the pre-sorted category and the filtered projection in sync without rebuilding either.
+        int index = categoryItems.IndexOf(row);
+        if (index < 0) return;
+        PutSorted(categoryItems, index, updated);
+        int visible = VisibleItems.IndexOf(row);
+        bool selected = ReferenceEquals(SelectedItem, row);
+        if (MatchesFilters(updated))
+        {
+            PutSorted(VisibleItems, visible, updated);
+            if (selected) SelectedItem = updated;
+        }
+        else if (visible >= 0)
+        {
+            VisibleItems.RemoveAt(visible);
+            if (selected) SelectedItem = null;
+        }
+        StatusMessage = VisibleItems.Count == 0 ? NoMatches : string.Empty;
+    }
+
+    private void PutSorted(IList<LibraryFileRow> rows, int index, LibraryFileRow updated)
+    {
+        if (index >= 0)
+        {
+            if (CompareRows(rows[index], updated) == 0)
+            {
+                rows[index] = updated;
+                return;
+            }
+            rows.RemoveAt(index);
+        }
+
+        int start = 0, end = rows.Count;
+        while (start < end)
+        {
+            int middle = start + (end - start) / 2;
+            if (CompareRows(rows[middle], updated) < 0) start = middle + 1;
+            else end = middle;
+        }
+        rows.Insert(start, updated);
+    }
 
     public Task<bool> IsCurrentItemExplorerEligibleAsync(LibraryFileRow row) => Task.Run(() =>
         !exitRequested && !row.Item.IsMissing && !database.IsDisposed
@@ -274,26 +404,29 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
         return operation;
     }
 
-    private void ApplyFilters(Guid? preserveId = null)
-    {
-        preserveId ??= SelectedItem?.Item.Id;
-        IEnumerable<LibraryFileRow> query = categoryItems;
-        if (!string.IsNullOrWhiteSpace(SearchText))
-            query = query.Where(row => row.FileName.Contains(SearchText.Trim(), StringComparison.OrdinalIgnoreCase));
-        if (SelectedFavoriteFilter.Value is { } favorite)
-            query = query.Where(row => row.Item.IsFavorite == favorite);
-        if (SelectedExcludedFilter.Value is { } excluded)
-            query = query.Where(row => row.Item.IsRandomExcluded == excluded);
-        if (SelectedHistoryFilter.Value is { } viewed)
-            query = query.Where(row => (row.LastViewedAtUtc is not null) == viewed);
+    private const string NoMatches = "검색 결과가 없습니다. 검색어나 필터를 바꾸거나 초기화하세요.";
 
-        var filtered = query.ToArray();
-        VisibleItems.Clear();
-        foreach (var row in filtered) VisibleItems.Add(row);
-        SelectedItem = preserveId is { } id ? filtered.FirstOrDefault(row => row.Item.Id == id) : null;
+    private bool MatchesFilters(LibraryFileRow row)
+    {
+        if (SelectedFavoriteFilter.Value is { } favorite && row.Item.IsFavorite != favorite) return false;
+        if (SelectedExcludedFilter.Value is { } excluded && row.Item.IsRandomExcluded != excluded) return false;
+        if (SelectedHistoryFilter.Value is { } viewed && row.LastViewedAtUtc.HasValue != viewed) return false;
+        var term = SearchText.AsSpan().Trim();
+        return term.IsEmpty || Path.GetFileName(row.Item.Path.AsSpan()).Contains(term, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void ApplyFilters(bool reloaded = false)
+    {
+        OnPropertyChanged(nameof(HasFilters));
+        Guid? preserveId = SelectedItem?.Item.Id;
+        // A DB refresh creates new records. WPF may retain an equal old instance after Reset,
+        // skipping SelectionChanged and leaving progress stale even if the position changed.
+        if (reloaded && preserveId.HasValue) SelectedItem = null;
+        visibleRows.ReplaceAll(categoryItems.Where(MatchesFilters));
+        SelectedItem = preserveId is { } id ? VisibleItems.FirstOrDefault(row => row.Item.Id == id) : null;
         StatusMessage = categoryItems.Count == 0
             ? (SelectedCategory is null ? "분류를 선택하세요." : "선택한 분류에 등록된 파일이 없습니다.")
-            : filtered.Length == 0 ? "검색 또는 필터 조건에 맞는 파일이 없습니다." : string.Empty;
+            : VisibleItems.Count == 0 ? NoMatches : string.Empty;
     }
 
     private static string FormatProgress(PlaybackProgress position) => position.MediaType switch

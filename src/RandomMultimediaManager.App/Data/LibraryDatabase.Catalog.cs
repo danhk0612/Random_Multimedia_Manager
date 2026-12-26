@@ -1,50 +1,76 @@
+using Microsoft.Data.Sqlite;
 using RandomMultimediaManager.Core;
 
 namespace RandomMultimediaManager.App.Data;
 
 public sealed partial class LibraryDatabase
 {
-    public void SaveCategory(Category category)
+    public void SaveCategory(Category category) => Write(transaction => SaveCategory(transaction, category));
+
+    private int SaveCategory(SqliteTransaction transaction, Category category)
     {
         string name = category.Name.Trim();
         if (name.Length is < 1 or > 100 || !Enum.IsDefined(category.MediaType))
             throw new ArgumentException("분류 이름 또는 타입이 올바르지 않습니다.");
-        Write(transaction => { RequireDeletionCategoryWritable(transaction, category.Id); return Execute(transaction, """
+        RequireDeletionCategoryWritable(transaction, category.Id);
+        return Execute(transaction, """
             INSERT INTO Category VALUES($id,$name,$type,$enabled)
             ON CONFLICT(Id) DO UPDATE SET Name=excluded.Name,
             MediaType=excluded.MediaType, IsEnabled=excluded.IsEnabled;
             """, ("$id", Id(category.Id)), ("$name", name),
-            ("$type", category.MediaType.ToString()), ("$enabled", category.IsEnabled)); });
+            ("$type", category.MediaType.ToString()), ("$enabled", category.IsEnabled));
         // The composite FK rejects a type change even if registered items are Missing.
     }
 
     public CategorySource AddSource(CategorySource source)
     {
         ValidatePathPair(source.RootPath, source.RootPathKey);
+        return Write(transaction => AddSource(transaction, source));
+    }
+
+    // The first folder and its new category must either both be visible or neither.
+    internal CategorySource RegisterFolder(Guid? existingId, string name, MediaType type, WindowsPath folder, bool recursive)
+    {
+        var source = new CategorySource(Guid.NewGuid(), existingId ?? Guid.NewGuid(), folder.Path, folder.PathKey, recursive, true);
+        ValidatePathPair(source.RootPath, source.RootPathKey);
         return Write(transaction =>
         {
-            RequireDeletionCategoryWritable(transaction, source.CategoryId);
-            RequireDeletionPathWritable(source.RootPathKey, transaction);
-            EnsureStorageRoot(transaction, source.RootPath);
-            int inserted = Execute(transaction, """
-                INSERT INTO CategorySource VALUES($id,$category,$path,$key,$recursive,$enabled)
-                ON CONFLICT(CategoryId,RootPathKey) DO NOTHING;
-                """, ("$id", Id(source.Id)), ("$category", Id(source.CategoryId)),
-                ("$path", source.RootPath), ("$key", source.RootPathKey),
-                ("$recursive", source.IncludeSubdirectories), ("$enabled", source.IsEnabled));
-            if (inserted == 1)
-            {
-                var binding = RequireBinding(transaction, source.RootPath);
-                if (binding.Revision > 0)
-                    WritePolicy(transaction, source.Id, SourceRefreshPolicy.DefaultFor(binding), onlyIfAbsent: true);
-            }
-            using var command = Command(transaction,
-                "SELECT * FROM CategorySource WHERE CategoryId=$category AND RootPathKey=$key;",
-                ("$category", Id(source.CategoryId)), ("$key", source.RootPathKey));
-            using var reader = command.ExecuteReader();
-            reader.Read();
-            return ReadSource(reader);
+            if (existingId is null)
+                SaveCategory(transaction, new Category(source.CategoryId, name, type));
+            else if (Scalar(transaction, "SELECT 1 FROM Category WHERE Id=$id AND IsEnabled=1;",
+                         ("$id", Id(source.CategoryId))) is null)
+                throw new InvalidOperationException("활성 분류를 선택하세요.");
+
+            var stored = AddSource(transaction, source);
+            if (!stored.IsEnabled)
+                throw new InvalidOperationException("비활성 폴더입니다. 분류 관리에서 활성화하세요.");
+            return stored;
         });
+    }
+
+    private CategorySource AddSource(SqliteTransaction transaction, CategorySource source)
+    {
+        RequireDeletionCategoryWritable(transaction, source.CategoryId);
+        RequireDeletionPathWritable(source.RootPathKey, transaction);
+        EnsureStorageRoot(transaction, source.RootPath);
+        int inserted = Execute(transaction, """
+            INSERT INTO CategorySource VALUES($id,$category,$path,$key,$recursive,$enabled)
+            ON CONFLICT(CategoryId,RootPathKey) DO NOTHING;
+            """, ("$id", Id(source.Id)), ("$category", Id(source.CategoryId)),
+            ("$path", source.RootPath), ("$key", source.RootPathKey),
+            ("$recursive", source.IncludeSubdirectories), ("$enabled", source.IsEnabled));
+        if (inserted == 1)
+        {
+            var binding = RequireBinding(transaction, source.RootPath);
+            if (binding.Revision > 0)
+                WritePolicy(transaction, source.Id, SourceRefreshPolicy.DefaultFor(binding), onlyIfAbsent: true);
+        }
+        using var command = Command(transaction,
+            "SELECT * FROM CategorySource WHERE CategoryId=$category AND RootPathKey=$key;",
+            ("$category", Id(source.CategoryId)), ("$key", source.RootPathKey));
+        using var reader = command.ExecuteReader();
+        reader.Read();
+        return ReadSource(reader);
     }
     public void UpdateSource(CategorySource source)
     {

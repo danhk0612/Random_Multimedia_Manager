@@ -4,32 +4,74 @@
         Title="만화 뷰어" Width="1180" Height="820" Background="#202020"
         KeyDown="OnKeyDown">
     <DockPanel>
-        <Border x:Name="Toolbar" DockPanel.Dock="Top" Background="#303030" Padding="8">
-            <WrapPanel VerticalAlignment="Center">
-                <Button x:Name="OpenButton" Content="열기" Click="OpenFile" Margin="0,0,8,0" Padding="10,4" />
-                <Button Content="이전 쪽" AutomationProperties.Name="이전 쪽" Click="PreviousPage" Margin="0,0,4,0" Padding="10,4" />
-                <Button Content="다음 쪽" AutomationProperties.Name="다음 쪽" Click="NextPage" Margin="0,0,12,0" Padding="10,4" />
-                <TextBlock x:Name="PageText" Foreground="White" VerticalAlignment="Center" Margin="0,0,12,0" />
-                <ComboBox x:Name="DisplayModeBox" Width="120" SelectionChanged="DisplayModeChanged" Margin="0,0,8,0">
-                    <ComboBoxItem Content="한 페이지" Tag="SinglePage" IsSelected="True" />
-                    <ComboBoxItem Content="두 페이지" Tag="TwoPage" />
-                    <ComboBoxItem Content="세로 스크롤" Tag="VerticalScroll" />
-                </ComboBox>
-                <ComboBox x:Name="DirectionBox" Width="110" SelectionChanged="DirectionChanged" Margin="0,0,8,0">
-                    <ComboBoxItem Content="왼쪽 → 오른쪽" Tag="LeftToRight" IsSelected="True" />
-                    <ComboBoxItem Content="오른쪽 → 왼쪽" Tag="RightToLeft" />
-                </ComboBox>
-                <ComboBox x:Name="FitModeBox" Width="105" SelectionChanged="FitModeChanged" Margin="0,0,8,0">
-                    <ComboBoxItem Content="원본 크기" Tag="Original" />
-                    <ComboBoxItem Content="창 맞춤" Tag="FitWindow" IsSelected="True" />
-                    <ComboBoxItem Content="폭 맞춤" Tag="FitWidth" />
-                    <ComboBoxItem Content="높이 맞춤" Tag="FitHeight" />
-                </ComboBox>
-                <TextBlock x:Name="ZoomText" Foreground="White" VerticalAlignment="Center" />
+        <Border x:Name="Toolbar" DockPanel.Dock="Top" Padding="12,6">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="Background" Value="#252525"/>
+                    <Setter Property="TextElement.Foreground" Value="#F3F3F3"/>
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"/>
+                            <Setter Property="TextElement.Foreground" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <WrapPanel HorizontalAlignment="Center">
+                <Button x:Name="OpenButton" Content="열기" Click="OpenFile" Margin="0,2,8,2" Padding="10,4"/>
+                <StackPanel Orientation="Horizontal" Margin="0,2,18,2">
+                    <Button Content="이전 쪽" ToolTip="이전 쪽 (Page Up)" Click="PreviousPage" Padding="10,4"/>
+                    <TextBlock x:Name="PageText" VerticalAlignment="Center" MinWidth="60" TextAlignment="Center"
+                               FontWeight="SemiBold" Margin="4,0" AutomationProperties.Name="현재 쪽과 전체 쪽 수"/>
+                    <Button Content="다음 쪽" ToolTip="다음 쪽 (Page Down)" Click="NextPage" Padding="10,4"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,2,18,2">
+                    <ComboBox x:Name="DisplayModeBox" MinWidth="120" SelectionChanged="DisplayModeChanged"
+                              AutomationProperties.Name="페이지 표시 방식" ToolTip="페이지 표시 방식" Margin="0,0,6,0">
+                        <ComboBoxItem Content="한 페이지" Tag="SinglePage" IsSelected="True"/>
+                        <ComboBoxItem Content="두 페이지" Tag="TwoPage"/>
+                        <ComboBoxItem Content="세로 스크롤" Tag="VerticalScroll"/>
+                    </ComboBox>
+                    <ComboBox x:Name="DirectionBox" MinWidth="142" SelectionChanged="DirectionChanged"
+                              AutomationProperties.Name="읽기 방향" ToolTip="읽기 방향">
+                        <ComboBoxItem Content="왼쪽 → 오른쪽" Tag="LeftToRight" IsSelected="True"/>
+                        <ComboBoxItem Content="오른쪽 → 왼쪽" Tag="RightToLeft"/>
+                    </ComboBox>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,2">
+                    <Button Content="−" Click="ZoomOut" MinWidth="32" Padding="6,2" FontSize="17"
+                            AutomationProperties.Name="축소" ToolTip="축소 (Ctrl+−)"/>
+                    <Grid Margin="5,0">
+                        <ComboBox x:Name="FitModeBox" MinWidth="106" SelectionChanged="FitModeChanged"
+                                  AutomationProperties.Name="화면 맞춤" AutomationProperties.HelpText="{Binding Text, ElementName=ZoomText}"
+                                  ToolTip="창 맞춤 (Ctrl+0) · Ctrl+휠로 확대와 축소 · 드래그로 이동">
+                            <ComboBoxItem Content="원본 크기" Tag="Original"/>
+                            <ComboBoxItem Content="창 맞춤" Tag="FitWindow" IsSelected="True"/>
+                            <ComboBoxItem Content="폭 맞춤" Tag="FitWidth"/>
+                            <ComboBoxItem Content="높이 맞춤" Tag="FitHeight"/>
+                        </ComboBox>
+                        <TextBlock x:Name="ZoomText" Foreground="{Binding Foreground, ElementName=FitModeBox}"
+                                   VerticalAlignment="Center" Margin="10,0,24,0" IsHitTestVisible="False"/>
+                    </Grid>
+                    <Button Content="+" Click="ZoomIn" MinWidth="32" Padding="6,2" FontSize="17"
+                            AutomationProperties.Name="확대" ToolTip="확대 (Ctrl++)"/>
+                </StackPanel>
             </WrapPanel>
         </Border>
-        <Border x:Name="StatusBar" DockPanel.Dock="Bottom" Background="#303030" Padding="8">
-            <TextBlock x:Name="StatusText" Foreground="White" Text="ZIP/CBZ를 여세요. Ctrl+휠: 확대, 드래그: 팬" />
+        <Border x:Name="StatusBar" DockPanel.Dock="Bottom" Background="{Binding Background, ElementName=Toolbar}">
+            <TextBlock x:Name="StatusText" Foreground="{Binding Path=(TextElement.Foreground), ElementName=Toolbar}"
+                       Text="ZIP/CBZ를 여세요. Ctrl+휠로 확대 · 드래그로 이동" TextWrapping="Wrap">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Padding" Value="10,6"/>
+                        <Style.Triggers>
+                            <Trigger Property="Text" Value="">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
         </Border>
         <Grid x:Name="ViewerHost" Background="#161616"
               SizeChanged="ViewerSizeChanged"

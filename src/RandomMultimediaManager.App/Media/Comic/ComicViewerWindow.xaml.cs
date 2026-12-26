@@ -98,7 +98,7 @@ public partial class ComicViewerWindow : Window
     {
         OpenButton.Visibility = Visibility.Collapsed;
         DockPanel.SetDock(Toolbar, Dock.Bottom);
-        StatusText.Text = "Ctrl+휠로 확대 · 드래그로 이동";
+        StatusText.Text = string.Empty;
         _viewModel.Activate(comic, progress);
         var content = (FrameworkElement)Content;
         Content = null;
@@ -125,6 +125,9 @@ public partial class ComicViewerWindow : Window
     private async void NextPage(object sender, RoutedEventArgs e) => await MovePageAsync(1);
 
     public Task MovePageAsync(int delta) => Track(() => MoveAsync(delta));
+
+    private void ZoomOut(object sender, RoutedEventArgs e) => AdjustZoomFromShortcut(-1);
+    private void ZoomIn(object sender, RoutedEventArgs e) => AdjustZoomFromShortcut(1);
 
     public void AdjustZoomFromShortcut(int direction)
     {
@@ -425,9 +428,13 @@ public partial class ComicViewerWindow : Window
         PageText.Text = _viewModel.PageCount == 0
             ? "0 / 0"
             : $"{_viewModel.CurrentPageIndex + 1} / {_viewModel.PageCount}";
-        ZoomText.Text = _viewModel.FitMode == ComicFitMode.Custom
-            ? $"{_viewModel.Zoom * 100:0}%"
-            : _viewModel.FitMode.ToString();
+        // No preset is active while zoomed. Selecting the previous preset must fire SelectionChanged again.
+        if (_viewModel.FitMode == ComicFitMode.Custom)
+        {
+            FitModeBox.SelectedIndex = -1;
+            ZoomText.Text = $"{_viewModel.Zoom * 100:0}%";
+        }
+        else ZoomText.Text = string.Empty;
     }
 
     public Task ShutdownAsync() => shutdown ??= ShutdownCoreAsync();

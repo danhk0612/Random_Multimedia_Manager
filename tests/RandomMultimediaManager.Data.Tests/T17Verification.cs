@@ -83,7 +83,7 @@ internal static class T17Verification
             database.CommitVisit(new(Guid.NewGuid(), alpha.Id, 4000, VisitOrigin.Manual,
                 false, PlaybackProgress.Video(90)));
             Directory.CreateDirectory(Path.Combine(root, "nested"));
-            Add(Path.Combine("nested", "alpha.mp4"), category);
+            var nested = Add(Path.Combine("nested", "alpha.mp4"), category);
             await browser.RefreshAsync();
             var snapshot = database.GetSessionSnapshot();
             var expected = snapshot.Items.Where(item => item.CategoryId == category.Id)
@@ -96,10 +96,95 @@ internal static class T17Verification
             Check(browser.SelectedItem?.Item.Id == alpha.Id && browser.SelectedItem.LastViewedAtUtc == 5000,
                 "P2 refresh retains selection and uses the latest visit regardless of insertion order");
 
+            var tied = Add("Zulu.mp4", category);
+            database.CommitVisit(new(Guid.NewGuid(), tied.Id, 5000, VisitOrigin.Manual,
+                false, PlaybackProgress.Video(45)));
+            await browser.RefreshAsync();
+            bool Order(params MediaItem[] rows) => browser.VisibleItems.Select(row => row.Item.Id)
+                .SequenceEqual(rows.Select(row => row.Id));
+            Check(browser.SortColumn == LibrarySort.Name && !browser.SortDescending &&
+                Order(alpha, nested, beta, gamma, tied), "Library default sorts by file name, then path");
+            int resets = 0, individualChanges = 0;
+            browser.VisibleItems.CollectionChanged += (_, change) =>
+            {
+                if (change.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset) resets++;
+                else individualChanges++;
+            };
+            browser.SortBy(LibrarySort.Name);
+            Check(resets == 1 && individualChanges == 0, "Library reorders a whole category in one notification");
+            Check(browser.SortDescending && Order(tied, gamma, beta, alpha, nested),
+                "Library descending file names keep path ties stable");
+
+            var notifications = new List<string?>();
+            browser.PropertyChanged += (_, change) => notifications.Add(change.PropertyName);
+            browser.SortBy(LibrarySort.Recent);
+            Check(browser.SortDescending && Order(alpha, tied, gamma, nested, beta) &&
+                notifications.Contains(nameof(browser.SortColumn)) && notifications.Contains(nameof(browser.SortDescending)),
+                "Library newest first, date ties by name, unseen last, both header properties notified");
+            browser.SortBy(LibrarySort.Recent);
+            Check(!browser.SortDescending && Order(gamma, alpha, tied, nested, beta) &&
+                browser.SelectedItem?.Item.Id == alpha.Id, "Library oldest first still puts unseen last and keeps the selection");
+            resets = individualChanges = 0;
+            browser.SearchText = "  ALPHA  ";
+            Check(resets == 1 && individualChanges == 0, "Library search sends one notification for all matches");
+            Check(Order(alpha, nested), "Library search retains the recent order");
+            browser.SelectedHistoryFilter = browser.HistoryFilters.Single(filter => filter.Value == true);
+            Check(Order(alpha), "Library combines search and history while ordered");
+            browser.ResetFilters();
+            // Match the synchronous selection notification used by the WPF file browser.
+            void ProgressOnSelection(object? sender, System.ComponentModel.PropertyChangedEventArgs change)
+            {
+                if (change.PropertyName == nameof(browser.SelectedItem) && browser.SelectedItem is not null)
+                    _ = browser.LoadSelectedProgressAsync();
+            }
+            browser.PropertyChanged += ProgressOnSelection;
+            database.SaveProgress(alpha.Id, PlaybackProgress.Video(123_000), 10_000);
+            await browser.RefreshAsync();
+            await browser.WaitForPendingReadsAsync();
+            browser.PropertyChanged -= ProgressOnSelection;
+            Check(ReferenceEquals(browser.SelectedItem, browser.VisibleItems.Single(row => row.Item.Id == alpha.Id)) &&
+                browser.SelectedProgressText == "00:02:03", "Library refresh rebinds the selected row and reloads progress");
+            Check(Order(gamma, alpha, tied, nested, beta) && browser.SelectedItem?.Item.Id == alpha.Id,
+                "Library reset and refresh keep sort and selection");
+
+            browser.SortBy(LibrarySort.Favorite);
+            Check(browser.SortDescending && Order(alpha, nested, beta, gamma, tied), "Library favorites first");
+            browser.SelectedItem = browser.VisibleItems.Single(row => row.Item.Id == tied.Id);
+            resets = individualChanges = 0;
+            await browser.ToggleFlagAsync(browser.SelectedItem, favorite: true);
+            Check(resets == 0 && individualChanges == 2, "Library flag repositions one row without a full reset");
+            Check(Order(alpha, tied, nested, beta, gamma) && browser.SelectedItem?.Item.Id == tied.Id,
+                "Library favorite toggle moves one item and keeps it selected");
+            browser.SortBy(LibrarySort.Favorite);
+            Check(!browser.SortDescending && Order(nested, beta, gamma, alpha, tied), "Library non-favorites first");
+            browser.SelectedFavoriteFilter = browser.FavoriteFilters.Single(filter => filter.Value == true);
+            await browser.ToggleFlagAsync(browser.SelectedItem!, favorite: true);
+            Check(Order(alpha) && browser.SelectedItem is null,
+                "Library toggling out of the current filter clears selection without picking a neighbor");
+            browser.ResetFilters();
+            Check(Order(nested, beta, gamma, tied, alpha), "Library filter reset restores updated flag order");
+
+            browser.SortBy(LibrarySort.Excluded);
+            Check(browser.SortDescending && Order(beta, alpha, nested, gamma, tied), "Library random exclusions first");
+            browser.SelectedItem = browser.VisibleItems.Single(row => row.Item.Id == nested.Id);
+            await browser.ToggleFlagAsync(browser.SelectedItem, favorite: false);
+            Check(Order(nested, beta, alpha, gamma, tied) && browser.SelectedItem?.Item.Id == nested.Id,
+                "Library exclusion change moves the matching file despite duplicate names");
+            browser.SortBy(LibrarySort.Excluded);
+            Check(!browser.SortDescending && Order(alpha, gamma, tied, nested, beta), "Library random inclusion first");
+            browser.SortBy(LibrarySort.Name);
+            Check(!browser.SortDescending && Order(alpha, nested, beta, gamma, tied) &&
+                browser.SelectedItem?.Item.Id == nested.Id, "Library returning to file name starts ascending");
+
+            browser.SortBy(LibrarySort.Recent);
             browser.SelectedCategory = otherCategory;
             await browser.RefreshAsync();
             Check(browser.VisibleItems.Count == 1 && browser.VisibleItems[0].Item.Id == other.Id,
                 "T17 category refresh does not mix category-scoped item state");
+            browser.SelectedCategory = category;
+            await browser.RefreshAsync();
+            Check(browser.SortColumn == LibrarySort.Recent && browser.SortDescending && Order(alpha, tied, gamma, nested, beta)
+                && browser.SelectedItem is null, "Library sort persists across categories without carrying over selection");
             Check(database.GetItems(category.Id).Single(item => item.Id == alpha.Id).IsFavorite,
                 "T17 browsing filters do not modify stored item flags");
         }

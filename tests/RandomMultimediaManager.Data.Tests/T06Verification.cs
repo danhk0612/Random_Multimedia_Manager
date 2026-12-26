@@ -95,6 +95,104 @@ internal static class T06Verification
             Check(f.C.View.Pending!.ItemId == f.A.Id, "next candidate");
             await Expect(f.C.LeaveAsync(Id()));
         });
+        await Scenario("folder registration, overlapping sources and literal path boundaries", async f =>
+        {
+            var folder = WindowsPath.Normalize(@"c:\Media\한글 100%_[] O'Brien\");
+            var child = WindowsPath.Normalize(folder.Path + @"\한 단계");
+            Category Add(string name, WindowsPath root, bool recursive, bool enabled = true)
+            {
+                var category = new Category(Id(), name, MediaType.Comic, enabled);
+                f.Db.SaveCategory(category);
+                f.Db.AddSource(new(Id(), category.Id, root.Path, root.PathKey, recursive));
+                return category;
+            }
+            var comic = Add("Comic", folder, false);
+            var nestedOnly = Add("Nested only", child, true);
+            Add("Direct files only", WindowsPath.Normalize(@"C:\Media"), false);
+            Add("Inactive category", folder, true, false);
+            var inactive = new Category(Id(), "Inactive source", MediaType.Video);
+            f.Db.SaveCategory(inactive);
+            f.Db.AddSource(new(Id(), inactive.Id, folder.Path, folder.PathKey, IsEnabled: false));
+            f.Db.AddSource(new(Id(), comic.Id, child.Path, child.PathKey, false));
+            f.Db.AddSource(new(Id(), f.Category.Id, @"\\server\other\", @"\\SERVER\OTHER\"));
+            MediaItem Item(Category category, string path) => new(Id(), category.Id, category.MediaType,
+                path, WindowsPath.Normalize(path).PathKey, 1, 0);
+            var direct = Item(comic, folder.Path + @"\01.cbz");
+            var nested = Item(comic, child.Path + @"\02.zip");
+            var video = Item(f.Category, child.Path + @"\영상.mp4");
+            var viewed = Item(f.Category, folder.Path + @"\봤음.mp4");
+            var excluded = Item(f.Category, folder.Path + @"\제외.mp4");
+            var missing = Item(f.Category, folder.Path + @"\없음.mp4");
+            f.Db.ApplyObservedItems([direct, nested, video, viewed, excluded, missing,
+                Item(comic, child.Path + @"\비재귀\03.cbz"), Item(nestedOnly, child.Path + @"\04.cbz"),
+                Item(f.Category, folder.Path + @"2\형제.mp4"), Item(f.Category, @"C:\Media\한글 100abcX[] O'Brien\다른.mp4")], []);
+            f.Db.ApplyObservedItems([], [missing.Id]);
+            f.Db.SetRandomExcluded(excluded.Id, true);
+            f.Db.CommitVisit(new(Id(), viewed.Id, f.Now, VisitOrigin.Manual, false, PlaybackProgress.Video(2)));
+
+            var matches = f.Db.GetFolderCategories(folder);
+            Check(matches.Select(c => c.Id).ToHashSet().SetEquals([comic.Id, f.Category.Id]), "only covering active sources");
+            var selected = f.Db.GetCategories().Select(c => c.Id).ToHashSet();
+            var snapshot = f.Db.GetSessionSnapshot(selected, folder);
+            Check(snapshot.Sources.Count == 3 && snapshot.Items.Count == 7 && snapshot.LastViewed[viewed.Id] == f.Now,
+                "scoped query skips siblings, unrelated roots and unregistered categories");
+            var candidates = CandidatePolicy.GetCandidates(snapshot, selected, new HashSet<Guid>(), new HashSet<string>(), f.Now);
+            Check(candidates.Select(i => i.Id).ToHashSet().SetEquals([direct.Id, nested.Id, video.Id]),
+                "registered recursive video and direct comics with nested nonrecursive source");
+            await Expect(f.C.StartFolderAsync(Id(), [nestedOnly.Id], folder), SessionStatus.NoCandidates);
+            await Expect(f.C.StartFolderAsync(Id(), [f.Category.Id], folder));
+            Check(f.C.View.Pending!.ItemId == video.Id, "one category in a mixed folder");
+            await Expect(f.C.NextAsync(Id()), SessionStatus.NoCandidates);
+            await Expect(f.C.LeaveAsync(Id()));
+            f.Db.SaveSettings(new(0));
+            await Expect(f.C.StartFolderAsync(Id(), matches.Select(c => c.Id), folder));
+            await Expect(f.C.NextAsync(Id()));
+            await Expect(f.C.NextAsync(Id()));
+            await Expect(f.C.NextAsync(Id()));
+            await Expect(f.C.NextAsync(Id()), SessionStatus.NoCandidates);
+            Check(f.C.View.Seen.SetEquals([direct.Id, nested.Id, video.Id, viewed.Id]), "mixed folder honors zero-day setting");
+            await Expect(f.C.LeaveAsync(Id()));
+            var directSource = f.Db.GetSources(comic.Id).Single(s => s.RootPathKey == folder.PathKey);
+            f.Db.RemoveSource(directSource.Id);
+            await Expect(f.C.StartFolderAsync(Id(), [comic.Id], folder), SessionStatus.NoCandidates);
+        });
+        await Scenario("folder scope survives failed saves, manual visits, Forward and deletion", async f =>
+        {
+            var folder = WindowsPath.Normalize(@"C:\MEDIA\여행");
+            MediaItem Item(string name) => f.A with
+            {
+                Id = Id(), Path = folder.Path + "\\" + name, PathKey = folder.PathKey + "\\" + name.ToUpperInvariant()
+            };
+            var inside = new[] { Item("1.mp4"), Item(@"아래\2.mp4"), Item("3.mp4") };
+            f.Db.ApplyObservedItems(inside, []);
+            await Expect(f.C.StartFolderAsync(Id(), [f.Category.Id], folder));
+            var first = f.C.View.Pending!;
+            Check(f.DrawCounts.Single() == 3, "all-category path still scoped");
+            f.FailCommit = true;
+            await Expect(f.C.NextAsync(Id()), SessionStatus.SaveFailed);
+            Check(f.C.View.Pending == first, "failed save retains visit");
+            f.FailCommit = false;
+            await Expect(f.C.RetryAsync(Id()));
+            var second = f.C.View.Pending!;
+            await Expect(f.C.PreviousAsync(Id()));
+            await Expect(f.C.OpenManualAsync(Id(), f.A.Id));
+            await Expect(f.C.NextAsync(Id()));
+            Check(f.C.View.Pending!.ItemId == second.ItemId && f.C.View.Pending.Origin == VisitOrigin.Forward,
+                "manual item outside folder preserves Forward");
+            await Expect(f.C.ReportDeletionAsync(Id(), f.C.View.Slots[f.C.View.Cursor].PathKey, DeletionOutcome.Succeeded));
+            await Expect(f.C.NextAsync(Id()));
+            var last = f.C.View.Pending!;
+            Check(inside.Select(i => i.Id).ToHashSet().SetEquals([first.ItemId, second.ItemId, last.ItemId]),
+                "random fallback after deletion stays inside folder");
+            await Expect(f.C.StartFolderAsync(Id(), [f.Category.Id], WindowsPath.Normalize(@"D:\unregistered")), SessionStatus.NoCandidates);
+            await Expect(f.C.NextAsync(Id()), SessionStatus.NoCandidates);
+            Check(f.C.View.Pending == last, "failed restart keeps exhausted folder session");
+            f.Db.SetRandomExcluded(last.ItemId, true);
+            await Expect(f.C.StartRandomAsync(Id(), [f.Category.Id]));
+            Check(f.C.View.Pending!.ItemId == f.B.Id || f.C.View.Pending.ItemId == f.D.Id,
+                "ordinary restart uses full category");
+            await Expect(f.C.LeaveAsync(Id()));
+        });
         await Scenario("P5 manual and duplicate visits use point reads, skipping missing slots", async f =>
         {
             var queries = new List<string>();
@@ -397,7 +495,8 @@ internal static class T06Verification
         public async Task<SessionPreparation> PrepareAsync(MediaItem item, PlaybackProgress? progress, SessionToken token, CancellationToken cancel)
         {
             if (FailNext) { FailNext = false; return new(PreparationStatus.Failed, token); }
-            Last = new FakeMedia(this, token, progress ?? PlaybackProgress.Video(0));
+            Last = new FakeMedia(this, token, progress ?? (item.MediaType == MediaType.Comic
+                ? PlaybackProgress.Comic(0) : PlaybackProgress.Video(0)));
             var media = Last;
             Live++; MaxLive = Math.Max(MaxLive, Live);
             var wait = blocked; blocked = null;

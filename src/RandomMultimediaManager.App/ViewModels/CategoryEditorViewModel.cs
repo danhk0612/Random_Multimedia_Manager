@@ -31,7 +31,7 @@ public sealed class CategoryEditorViewModel : INotifyPropertyChanged
     private int? sourceIntervalHours;
     private SourceRefreshPolicy loadedSourcePolicy = new();
     private string statusMessage = string.Empty;
-    private string selectedSourceBindingMessage = "소스를 선택하세요.";
+    private string selectedSourceBindingMessage = "폴더를 선택하세요.";
     private string selectedSourceAccessMessage = string.Empty;
     private string scanProgressMessage = string.Empty;
     private bool isScanning;
@@ -172,44 +172,44 @@ public sealed class CategoryEditorViewModel : INotifyPropertyChanged
                 ReloadSources();
                 SelectedSource = Sources.Single(x => x.Id == stored.Id);
                 return stored.Id == candidate.Id
-                    ? SetResult(true, "소스 폴더를 추가했습니다.")
-                    : SetResult(true, "이미 등록된 소스입니다. 기존 설정은 변경하지 않았습니다.");
+                    ? SetResult(true, "폴더를 연결했습니다.")
+                    : SetResult(true, "이미 연결한 폴더입니다. 기존 설정을 유지합니다.");
             }
 
             database.UpdateSource(candidate);
             ReloadSources();
             SelectedSource = Sources.Single(x => x.Id == candidate.Id);
-            return SetResult(true, "소스 폴더 설정을 저장했습니다.");
+            return SetResult(true, "폴더 설정을 저장했습니다.");
         }
         catch (Exception ex) when (IsExpectedSaveFailure(ex))
         {
-            return SetResult(false, $"소스 폴더 설정을 저장하지 못했습니다: {ex.Message}");
+            return SetResult(false, $"폴더 설정을 저장하지 못했습니다: {ex.Message}");
         }
     }
 
     public EditorResult RemoveSelectedSource()
     {
         if (SelectedSource is null)
-            return SetResult(false, "제거할 소스 폴더를 선택하세요.");
+            return SetResult(false, "연결을 해제할 폴더를 선택하세요.");
         try
         {
             database.RemoveSource(SelectedSource.Id);
             ReloadSources();
             BeginNewSourceDraft();
-            return SetResult(true, "소스 폴더 설정을 제거했습니다. 파일과 감상 기록은 변경하지 않았습니다.");
+            return SetResult(true, "폴더 연결을 해제했습니다. 원본과 감상 기록은 유지됩니다.");
         }
         catch (Exception ex) when (IsExpectedSaveFailure(ex))
         {
-            return SetResult(false, $"소스 폴더 설정을 제거하지 못했습니다: {ex.Message}");
+            return SetResult(false, $"폴더 연결을 해제하지 못했습니다. {ex.Message}");
         }
     }
 
     public async Task<EditorResult> SaveSelectedSourcePolicyAsync()
     {
         if (SelectedSource is null)
-            return SetResult(false, "갱신 정책을 저장할 소스를 선택하세요.");
+            return SetResult(false, "스캔 설정을 저장할 폴더를 선택하세요.");
         if (Scans is null)
-            return SetResult(false, "소스 갱신 조정자를 사용할 수 없습니다.");
+            return SetResult(false, "자동 스캔을 사용할 수 없습니다.");
 
         var source = SelectedSource;
         var policy = new SourceRefreshPolicy(SourceScanOnStartup, SelectedSourceRefreshMode,
@@ -224,15 +224,15 @@ public sealed class CategoryEditorViewModel : INotifyPropertyChanged
                 RefreshSelectedSourceStatus();
                 OnPropertyChanged(nameof(RefreshModes));
             }
-            return uiAttached ? SetResult(true, "소스 갱신 정책을 저장했습니다.")
-                : new EditorResult(true, "소스 갱신 정책을 저장했습니다.");
+            return uiAttached ? SetResult(true, "스캔 설정을 저장했습니다.")
+                : new EditorResult(true, "스캔 설정을 저장했습니다.");
         }
         catch (Exception ex) when (IsExpectedSaveFailure(ex) || ex is IOException or UnauthorizedAccessException)
         {
             // The database/coordinator retain the previous policy and watcher state on failure.
             if (uiAttached && SelectedSource?.Id == source.Id && MatchesPolicy(policy)) LoadSourcePolicy(source.Id);
             if (uiAttached) RefreshSelectedSourceStatus();
-            string message = $"소스 갱신 정책을 저장하지 못했습니다. 기존 설정을 유지합니다: {ex.Message}";
+            string message = $"스캔 설정을 저장하지 못했습니다. 기존 설정을 유지합니다: {ex.Message}";
             return uiAttached ? SetResult(false, message) : new EditorResult(false, message);
         }
     }
@@ -240,7 +240,7 @@ public sealed class CategoryEditorViewModel : INotifyPropertyChanged
     public async Task<EditorResult> ConfirmSelectedBindingAsync()
     {
         if (SelectedSource is null)
-            return SetResult(false, "확인할 소스를 선택하세요.");
+            return SetResult(false, "확인할 폴더를 선택하세요.");
         if (Scans is null)
             return SetResult(false, "연결 확인 조정자를 사용할 수 없습니다.");
         var source = SelectedSource;
@@ -252,8 +252,8 @@ public sealed class CategoryEditorViewModel : INotifyPropertyChanged
                 LoadSourcePolicy(source.Id);
                 RefreshSelectedSourceStatus();
             }
-            return uiAttached ? SetResult(true, "현재 연결 대상을 관찰하고 이 실행에서 명시적으로 확인했습니다.")
-                : new EditorResult(true, "현재 연결 대상을 관찰하고 이 실행에서 명시적으로 확인했습니다.");
+            return uiAttached ? SetResult(true, "이번 실행에서 현재 연결 대상을 확인했습니다.")
+                : new EditorResult(true, "이번 실행에서 현재 연결 대상을 확인했습니다.");
         }
         catch (Exception ex) when (IsExpectedSaveFailure(ex) || ex is IOException or UnauthorizedAccessException
             or System.ComponentModel.Win32Exception or OperationCanceledException)
@@ -268,7 +268,7 @@ public sealed class CategoryEditorViewModel : INotifyPropertyChanged
     {
         if (SelectedSource is null)
         {
-            SelectedSourceBindingMessage = "소스를 선택하세요.";
+            SelectedSourceBindingMessage = "폴더를 선택하세요.";
             SelectedSourceAccessMessage = string.Empty;
             OnPropertyChanged(nameof(RefreshModes));
             return;
@@ -279,16 +279,16 @@ public sealed class CategoryEditorViewModel : INotifyPropertyChanged
             if (MatchesPolicy(loadedSourcePolicy)) LoadSourcePolicy(SelectedSource.Id);
             var binding = database.GetStorageBinding(SelectedSource.RootPath);
             SelectedSourceBindingMessage = binding is null
-                ? "저장된 연결 대상: 없음"
-                : $"저장된 연결 대상: {BindingKindLabel(binding.Kind)} · {binding.ExpectedTarget ?? "대상 정보 미확인"} · revision {binding.Revision}";
+                ? "없음"
+                : $"{BindingKindLabel(binding.Kind)} · {binding.ExpectedTarget ?? "대상 미확인"} · 버전 {binding.Revision}";
             var access = Scans?.GetAccess(SelectedSource.Id) ?? SourceAccessState.Unknown;
-            SelectedSourceAccessMessage = $"이번 실행의 마지막 관찰/접근 상태: {AccessLabel(access)}";
+            SelectedSourceAccessMessage = AccessLabel(access);
             OnPropertyChanged(nameof(RefreshModes));
         }
         catch (Exception ex) when (IsExpectedSaveFailure(ex) || ex is ObjectDisposedException)
         {
-            SelectedSourceBindingMessage = "저장된 연결 대상: 확인할 수 없음";
-            SelectedSourceAccessMessage = "이번 실행의 마지막 관찰/접근 상태: 확인할 수 없음";
+            SelectedSourceBindingMessage = "확인할 수 없음";
+            SelectedSourceAccessMessage = "확인할 수 없음";
             OnPropertyChanged(nameof(RefreshModes));
         }
     }
@@ -309,7 +309,7 @@ public sealed class CategoryEditorViewModel : INotifyPropertyChanged
         IsScanning = true;
         scanCancellation = new CancellationTokenSource();
         Category category = SelectedCategory;
-        ScanProgressMessage = "저장된 활성 소스 폴더를 확인하고 있습니다.";
+        ScanProgressMessage = "활성화된 폴더를 확인하고 있습니다.";
         var owner = scanCancellation;
         var progress = new Progress<LibraryScanProgress>(x =>
         {
@@ -324,14 +324,14 @@ public sealed class CategoryEditorViewModel : INotifyPropertyChanged
                 : await Scans.ScanCategoryAsync(category.Id, progress, scanCancellation.Token);
             if (result.Status == LibraryScanStatus.Cancelled)
             {
-                ScanProgressMessage = "스캔을 취소했습니다. 이미 완료한 소스의 반영은 유지됩니다.";
+                ScanProgressMessage = "스캔을 취소했습니다. 이미 끝난 폴더의 결과는 유지됩니다.";
                 return SetResult(false, ScanProgressMessage);
             }
 
             string warning = result.WarningCount == 0 ? string.Empty : $", 경고 {result.WarningCount}건";
-            ScanProgressMessage = $"스캔 완료: 미디어 {result.PresentCount}개 반영, Missing {result.MissingCount}개{warning}.";
+            ScanProgressMessage = $"스캔 완료 · 파일 {result.PresentCount}개, 누락 {result.MissingCount}개{warning}.";
             if (result.WarningCount != 0)
-                ScanProgressMessage += $" 첫 경고: {result.Warnings[0]}";
+                ScanProgressMessage += $" {result.Warnings[0]}";
             RefreshSelectedSourceStatus();
             return SetResult(true, ScanProgressMessage);
         }
@@ -424,7 +424,7 @@ public sealed class CategoryEditorViewModel : INotifyPropertyChanged
         SourceIntervalHours = 24;
         loadedSourcePolicy = new();
         SelectedSourceBindingMessage = "저장 후 연결 대상을 확인할 수 있습니다.";
-        SelectedSourceAccessMessage = "이번 실행의 마지막 관찰/접근 상태: 미관찰";
+        SelectedSourceAccessMessage = "아직 확인하지 않음";
     }
 
     private void LoadSourcePolicy(Guid sourceId)
@@ -444,8 +444,8 @@ public sealed class CategoryEditorViewModel : INotifyPropertyChanged
     {
         StorageKind.Local => "로컬",
         StorageKind.RemoteMapped => "매핑 드라이브",
-        StorageKind.RemoteUNC => "UNC",
-        _ => "가상/불명"
+        StorageKind.RemoteUNC => "네트워크 공유",
+        _ => "가상 또는 유형 미확인"
     };
 
     private static string AccessLabel(SourceAccessState state) => state switch

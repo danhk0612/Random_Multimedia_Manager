@@ -41,9 +41,19 @@ public partial class CategoryEditorView : UserControl
         accessChanged = null;
     }
 
+    private void BrowseFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (FolderSetupView.ChooseDirectory(Window.GetWindow(this), "소스 폴더를 선택하세요") is { } folder)
+            ViewModel.SourcePath = folder;
+    }
+
     private void NewCategory_Click(object sender, RoutedEventArgs e) => ViewModel.BeginNewCategory();
     private async void SaveCategory_Click(object sender, RoutedEventArgs e) => await ViewModel.EditAsync(ViewModel.SaveCategory);
-    private void NewSource_Click(object sender, RoutedEventArgs e) => ViewModel.BeginNewSource();
+    private void NewSource_Click(object sender, RoutedEventArgs e)
+    {
+        ViewModel.BeginNewSource();
+        SourcePath.Focus();
+    }
     private async void SaveSource_Click(object sender, RoutedEventArgs e) => await ViewModel.EditAsync(ViewModel.SaveSource);
     private async void RemoveSource_Click(object sender, RoutedEventArgs e) => await ViewModel.EditAsync(ViewModel.RemoveSelectedSource);
     private async void SavePolicy_Click(object sender, RoutedEventArgs e) => await ViewModel.SaveSelectedSourcePolicyAsync();

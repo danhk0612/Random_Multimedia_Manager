@@ -1,8 +1,11 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Reflection;
 using System.Diagnostics;
 using System.IO;
 using RandomMultimediaManager.App.Data;
+using RandomMultimediaManager.App.Scanning;
 using RandomMultimediaManager.App.Sessions;
 using RandomMultimediaManager.App.ViewModels;
 using RandomMultimediaManager.App.Views;
@@ -10,6 +13,12 @@ using RandomMultimediaManager.Core;
 
 internal static class T17LibraryBrowserVerification
 {
+    private static Window TestHost(LibraryBrowserView browser) => new()
+    {
+        Content = browser, Width = 920, Height = 600, ShowActivated = false, ShowInTaskbar = false,
+        WindowStartupLocation = WindowStartupLocation.Manual, Left = -30000, Top = -30000
+    };
+
     public static async Task Run()
     {
         string root = Path.Combine(Path.GetTempPath(), "rmm-t17-ui-" + Guid.NewGuid());
@@ -17,6 +26,23 @@ internal static class T17LibraryBrowserVerification
         try
         {
             using var database = LibraryDatabase.Open(Path.Combine(root, "library.db"));
+            var emptyModel = new LibraryBrowserViewModel(database);
+            var welcome = new LibraryBrowserView { DataContext = emptyModel };
+            ((ComboBox)welcome.FindName("CategoryPicker")).Visibility = Visibility.Collapsed;
+            int addRequests = 0;
+            welcome.AddFolderRequested += () => addRequests++;
+            var emptyHost = TestHost(welcome);
+            emptyHost.Show();
+            await Wait(() => emptyModel.StatusMessage.Contains("등록된 분류"));
+            var add = (Button)welcome.FindName("AddFirstFolder");
+            Check(add.IsVisible && !((TextBox)welcome.FindName("Search")).IsVisible,
+                "Library first launch shows folder action without inactive search controls");
+            add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(addRequests == 1, "Library first launch requests folder setup once");
+            emptyModel.SetExitRequested(true);
+            await emptyModel.WaitForPendingReadsAsync();
+            emptyHost.Close();
+
             var comicCategory = new Category(Guid.NewGuid(), "A Comics", MediaType.Comic);
             var videoCategory = new Category(Guid.NewGuid(), "B Videos", MediaType.Video);
             database.SaveCategory(comicCategory);
@@ -30,6 +56,7 @@ internal static class T17LibraryBrowserVerification
                     file.FullName, file.FullName.ToUpperInvariant(), file.Length, file.LastWriteTimeUtc.Ticks,
                     favorite);
                 database.ApplyObservedItems([item], []);
+                if (favorite) database.SetFavorite(item.Id, true);
                 return item;
             }
             var comic = Add("comic.cbz", comicCategory, false);
@@ -70,7 +97,7 @@ internal static class T17LibraryBrowserVerification
             };
             Guid? requestedItemId = null;
             browser.ManualOpenRequested += id => requestedItemId = id;
-            var host = new Window { Content = browser, Width = 920, Height = 600 };
+            var host = TestHost(browser);
             host.Show();
             await Wait(() => viewModel.VisibleItems.Count == 1
                 && viewModel.VisibleItems[0].Item.Id == comic.Id);
@@ -111,6 +138,86 @@ internal static class T17LibraryBrowserVerification
             await viewModel.WaitForPendingReadsAsync();
             Check(explorerStart is null,
                 "T18A-5 delayed Explorer result does not act on a selection that changed during access verification");
+
+            // Raise routed events on this isolated host only, without global input or an actual popup.
+            ListBoxItem Container(Guid id)
+            {
+                fileList.UpdateLayout();
+                return (ListBoxItem)fileList.ItemContainerGenerator.ContainerFromItem(
+                    viewModel.VisibleItems.Single(row => row.Item.Id == id));
+            }
+            bool OpenMenu(FrameworkElement target, bool keyboard = false)
+            {
+                double coordinate = keyboard ? -1 : 8;
+                var args = (ContextMenuEventArgs)Activator.CreateInstance(typeof(ContextMenuEventArgs),
+                    BindingFlags.Instance | BindingFlags.NonPublic, null, [target, true, coordinate, coordinate], null)!;
+                target.RaiseEvent(args);
+                return !args.Handled;
+            }
+            var menu = fileList.ContextMenu!;
+            MenuItem ActionItem(string name) => menu.Items.OfType<MenuItem>().Single(item => item.Name == name);
+            static void Invoke(MenuItem item) => item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var favorite = ActionItem("ContextFavorite");
+            var excluded = ActionItem("ContextExcluded");
+            var folder = ActionItem("ContextFolder");
+            Check(OpenMenu(Container(staleVideo.Id)) && viewModel.SelectedItem?.Item.Id == staleVideo.Id &&
+                favorite.Visibility == Visibility.Collapsed && folder.Visibility == Visibility.Collapsed,
+                "Library right-click targets the clicked row, without main-only actions in the modal picker");
+            Check(!OpenMenu(fileList), "Library right-click on empty space does not reuse a previous selection");
+            requestedItemId = null;
+            fileList.SelectedItem = viewModel.VisibleItems.Single(row => row.Item.Id == video.Id);
+            Invoke((MenuItem)menu.Items[0]);
+            Check(requestedItemId is null, "Library stale popup cannot open a different item");
+            fileList.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(fileList)!,
+                Environment.TickCount, Key.Enter) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Check(requestedItemId == video.Id, "Library Enter opens selected item");
+            fileList.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = Control.PreviewMouseDoubleClickEvent, Source = Container(staleVideo.Id) });
+            Check(requestedItemId == staleVideo.Id, "Library double-click follows the targeted row");
+
+            var scans = new ScanCoordinator(database);
+            browser.Scans = scans;
+            string? folderPath = null;
+            browser.FolderRandomRequested += value => folderPath = value;
+            Check(OpenMenu(Container(video.Id)) && favorite.Visibility == Visibility.Visible &&
+                Equals(favorite.Header, "즐겨찾기 해제") && folder.Visibility == Visibility.Visible,
+                "Library main menu shows available actions and current favorite state");
+            Invoke(folder);
+            Check(folderPath == root, "Library folder random forwards the parent directory only");
+            Invoke(excluded);
+            await viewModel.WaitForPendingReadsAsync();
+            Check(viewModel.SelectedItem?.Item is { IsFavorite: true, IsRandomExcluded: true } &&
+                database.GetItems(videoCategory.Id).Single(x => x.Id == video.Id).IsRandomExcluded,
+                "Library persists random exclusion and retains selection and favorite");
+            Check(OpenMenu(fileList, keyboard: true) && Equals(excluded.Header, "랜덤에 포함"),
+                "Library keyboard menu targets selection and reflects its new flag");
+            Invoke(excluded);
+            await viewModel.WaitForPendingReadsAsync();
+            Check(viewModel.SelectedItem?.Item.IsRandomExcluded == false, "Library restores random inclusion");
+
+            viewModel.SearchText = "한글";
+            viewModel.SelectedHistoryFilter = viewModel.HistoryFilters.Single(f => f.Value == true);
+            viewModel.SelectedFavoriteFilter = viewModel.FavoriteFilters.Single(f => f.Value == true);
+            viewModel.SelectedExcludedFilter = viewModel.ExcludedFilters.Single(f => f.Value == false);
+            Check(viewModel.VisibleItems.Count == 1 && OpenMenu(Container(video.Id)), "Library combined filter");
+            Invoke(favorite);
+            await viewModel.WaitForPendingReadsAsync();
+            Check(viewModel.VisibleItems.Count == 0 && viewModel.SelectedItem is null &&
+                !database.GetItems(videoCategory.Id).Single(x => x.Id == video.Id).IsFavorite,
+                "Library unfavoriting removes the row from favorites without selecting a neighbor");
+            ((Button)browser.FindName("ClearFilters")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(!viewModel.HasFilters && viewModel.VisibleItems.Count == 2 && viewModel.SelectedCategory == videoCategory,
+                "Library reset clears all filters and preserves category");
+            Check(OpenMenu(Container(video.Id)), "Library can reopen target after resetting filters");
+            database.BlockDeletionRecovery(true);
+            Invoke(favorite);
+            await viewModel.WaitForPendingReadsAsync();
+            database.BlockDeletionRecovery(false);
+            Check(viewModel.SelectedItem?.Item.IsFavorite == false && database.GetHistory(video.Id).Count == 1 &&
+                !database.GetItems(videoCategory.Id).Single(x => x.Id == video.Id).IsFavorite,
+                "Library blocked metadata update preserves flags and history");
+            browser.Scans = null;
+            await scans.CloseAsync();
 
             File.Delete(video.Path);
             explorerStart = null;

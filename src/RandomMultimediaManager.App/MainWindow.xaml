@@ -1,75 +1,165 @@
 <Window x:Class="RandomMultimediaManager.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:RandomMultimediaManager.App"
         xmlns:core="clr-namespace:RandomMultimediaManager.Core;assembly=RandomMultimediaManager.Core"
         xmlns:views="clr-namespace:RandomMultimediaManager.App.Views"
-        Title="Random Multimedia Manager" Width="960" Height="640" MinWidth="820" MinHeight="520"
+        Title="Random Multimedia Manager" Width="1080" Height="700" WindowStartupLocation="CenterScreen" ThemeMode="Light" UseLayoutRounding="True" PreviewKeyDown="MainKeyDown" MinWidth="820" MinHeight="520"
         FontSize="14" Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}">
     <Window.Resources>
+        <local:SameCategoryConverter x:Key="SameCategory"/>
         <Style TargetType="Button">
-            <Setter Property="Padding" Value="12,6"/>
-            <Setter Property="MinHeight" Value="32"/>
             <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"/>
+            <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}"/>
-        </Style>
-        <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-            <Setter Property="Background" Value="#07665A"/>
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="Padding" Value="24,8"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="12,5"/>
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}" CornerRadius="4">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="Center" RecognizesAccessKey="True"/>
                         </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Chrome" Property="BorderBrush" Value="#07665A"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}"/>
+                                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource {x:Static SystemColors.ControlBrushKey}}"/>
+                                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}"/>
+                                <Setter Property="Cursor" Value="Arrow"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+        <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#07665A"/>
+            <Setter Property="BorderBrush" Value="#07665A"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Padding" Value="20,8"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#075147"/></Trigger>
-                <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="#003D36"/></Trigger>
                 <DataTrigger Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True">
                     <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
                     <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
                 </DataTrigger>
-                <Trigger Property="IsEnabled" Value="False">
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="Tool" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Padding" Value="10,4"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
                     <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.ControlBrushKey}}"/>
-                    <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}"/>
                 </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="Divider" TargetType="Separator">
+            <Setter Property="Width" Value="1"/>
+            <Setter Property="Height" Value="18"/>
+            <Setter Property="Margin" Value="5,0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Separator">
+                        <Border Background="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Navigation" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"/>
+                </Trigger>
+                <DataTrigger Value="True">
+                    <DataTrigger.Binding>
+                        <MultiBinding Converter="{StaticResource SameCategory}">
+                            <Binding Path="Id"/>
+                            <Binding Path="Tag.Id" RelativeSource="{RelativeSource AncestorType=ListBox}"/>
+                        </MultiBinding>
+                    </DataTrigger.Binding>
+                    <Setter Property="Background" Value="#E1E8E6"/>
+                    <Setter Property="Foreground" Value="#1B3732"/>
+                    <Setter Property="FontWeight" Value="SemiBold"/>
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True"/>
+                        <Condition Binding="{Binding RelativeSource={RelativeSource Self},Path=FontWeight}" Value="SemiBold"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
+                </MultiDataTrigger>
             </Style.Triggers>
         </Style>
     </Window.Resources>
     <DockPanel x:Name="MainContent" KeyboardNavigation.TabNavigation="Local"
                Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}">
-        <Border DockPanel.Dock="Top" Padding="16,8" BorderThickness="0,0,0,1"
+        <Border DockPanel.Dock="Top" Padding="10,5" BorderThickness="0,0,0,1"
                 BorderBrush="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}">
             <DockPanel>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button x:Name="ViewingSettings" Content="감상 설정" Click="OpenViewingSettings" Margin="0,0,8,0"/>
-                    <Button x:Name="Recovery" Content="삭제 복구 확인/재시도" Click="RecoverDeletion" Margin="0,0,8,0"/>
-                    <Menu Background="Transparent" VerticalAlignment="Center" FontSize="14">
-                        <MenuItem Header="도구" Padding="12,6">
-                            <MenuItem Header="만화 뷰어" Click="OpenComicViewer"/>
-                            <MenuItem Header="영상 기반 검증" Click="OpenVideoValidation"/>
-                        </MenuItem>
-                    </Menu>
-                    <Button Content="종료" Click="ExitApplication" Margin="8,0,0,0"/>
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                    <Button Style="{StaticResource Tool}" x:Name="Recovery" Content="삭제 복구" Click="RecoverDeletion"
+                            ToolTip="완료되지 않은 삭제를 확인하고 다시 시도합니다"/>
+                    <Separator Style="{StaticResource Divider}"/>
+                    <Button Style="{StaticResource Tool}" Content="종료" Click="ExitApplication" ToolTip="트레이에서도 종료합니다"/>
                 </StackPanel>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Path Data="M2,6 H6 C10,6 13,18 18,18 H23 M19,14 L23,18 19,22 M2,18 H6 L10,14 M14,8 L17,6 H23 M19,2 L23,6 19,10"
-                          Stroke="{Binding ElementName=Brand,Path=Foreground}" StrokeThickness="2" Margin="0,0,10,0"/>
-                    <TextBlock x:Name="Brand" Text="Random Multimedia Manager" FontWeight="SemiBold" FontSize="16" VerticalAlignment="Center"/>
+                <StackPanel Orientation="Horizontal">
+                    <Button x:Name="AddFolder" Style="{StaticResource Tool}" Click="AddFolder_Click"
+                            AutomationProperties.Name="폴더 추가" ToolTip="폴더를 추가하고 파일을 스캔합니다">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Width="17" Height="15" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,7,0"
+                                  Data="M1,4 Q1,2 3,2 H8 L11,5 H20 V18 H1 Z M7,11.5 H14 M10.5,8 V15"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3" StrokeLineJoin="Round"/>
+                            <TextBlock Text="폴더 추가…"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="Manage" Style="{StaticResource Tool}" Content="분류 관리" Click="OpenManagement" TabIndex="12"/>
+                    <Separator Style="{StaticResource Divider}"/>
+                    <Button x:Name="ViewingSettings" Style="{StaticResource Tool}" Content="감상 설정" Click="OpenViewingSettings"/>
+                    <Button x:Name="Tools" Style="{StaticResource Tool}" Content="도구 ▾" Click="ShowTools" AutomationProperties.Name="도구">
+                        <Button.ContextMenu>
+                            <ContextMenu FontSize="14" Placement="Bottom">
+                                <MenuItem x:Name="FolderCommand" Header="폴더에서 랜덤 감상…" Click="ChooseRandomFolder"/>
+                                <MenuItem Header="탐색기 우클릭 메뉴…" Click="ShowExplorerOptions"/>
+                                <Separator/>
+                                <MenuItem Header="만화 뷰어" Click="OpenComicViewer"/>
+                                <MenuItem Header="영상 재생 진단" Click="OpenVideoValidation"/>
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
                 </StackPanel>
             </DockPanel>
         </Border>
         <TextBlock x:Name="RecoveryNotice" DockPanel.Dock="Top" Margin="16,8" FontWeight="SemiBold" Visibility="Collapsed"
-                   Text="미해결 삭제가 있습니다. 삭제 복구 확인/재시도에서 상태를 확인하세요." TextWrapping="Wrap"/>
+                   Text="완료되지 않은 삭제가 있습니다. 위의 삭제 복구에서 상태를 확인하세요." TextWrapping="Wrap"/>
         <ScrollViewer DockPanel.Dock="Bottom" VerticalScrollBarVisibility="Auto" MaxHeight="52" Focusable="False">
-            <TextBlock x:Name="LifecycleStatus" Margin="16,4" FontSize="12" TextWrapping="Wrap"/>
+            <TextBlock x:Name="LifecycleStatus" Margin="16,4" FontSize="12" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
         </ScrollViewer>
         <Grid>
-            <DockPanel x:Name="LibraryPane">
+            <DockPanel x:Name="LibraryPane" AllowDrop="True" PreviewDragOver="LibraryDragOver" PreviewDrop="LibraryDrop">
+                <TextBlock x:Name="FolderWait" DockPanel.Dock="Top" Margin="16,8" Visibility="Collapsed"
+                           Text="폴더를 확인하고 있습니다. 네트워크 폴더는 응답에 시간이 걸릴 수 있습니다."/>
                 <TextBlock x:Name="ScanWait" DockPanel.Dock="Top" Margin="16,8" Visibility="Collapsed"
                            Text="진행 중인 스캔이 끝나면 감상을 시작합니다."/>
                 <TextBlock DockPanel.Dock="Top" Margin="16,8" Text="수동 스캔 중입니다. 분류 관리에서 진행 상황을 확인하거나 취소할 수 있습니다.">
@@ -84,23 +174,36 @@
                         </Style>
                     </TextBlock.Style>
                 </TextBlock>
-                <Border DockPanel.Dock="Bottom" Padding="16,10" BorderThickness="0,1,0,0"
+                <Border x:Name="RandomBar" DockPanel.Dock="Bottom" Padding="16,7" BorderThickness="0,1,0,0"
                         BorderBrush="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}">
                     <DockPanel>
                         <Button x:Name="RandomStart" DockPanel.Dock="Right" Style="{StaticResource Primary}"
                                 Content="랜덤 감상" IsEnabled="False" Click="OpenViewing" TabIndex="30"/>
-                        <TextBlock x:Name="PickedCount" DockPanel.Dock="Right" Margin="16,0" VerticalAlignment="Center"
-                                   Text="{Binding ElementName=RandomCategories, Path=SelectedItems.Count, StringFormat={}{0}개 분류 선택}"/>
-                        <TextBlock Text="검색과 필터는 파일 목록에만 적용됩니다." VerticalAlignment="Center" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="PickedCount" DockPanel.Dock="Right" Margin="16,0" VerticalAlignment="Center" FontWeight="SemiBold"
+                                   Text="{Binding ElementName=RandomCategories, Path=SelectedItems.Count, StringFormat='체크한 분류 {0}개'}"/>
+                        <TextBlock x:Name="SelectionSummary" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" FontSize="13"/>
                     </DockPanel>
                 </Border>
-                <Border DockPanel.Dock="Left" Width="204" Background="{DynamicResource {x:Static SystemColors.ControlBrushKey}}"
-                        Padding="12,16,12,12">
+                <Border x:Name="Sidebar" DockPanel.Dock="Left" Width="204" Padding="12,16,12,12" BorderThickness="0,0,1,0"
+                        BorderBrush="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Background" Value="#F5F6F3"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.ControlBrushKey}}"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
                     <DockPanel>
-                        <TextBlock DockPanel.Dock="Top" Text="랜덤 감상할 분류" FontWeight="SemiBold" Margin="8,0,0,4"/>
-                        <TextBlock DockPanel.Dock="Top" Text="이름을 눌러 목록 보기" FontSize="12" Margin="8,0,0,12"/>
-                        <Button x:Name="Manage" DockPanel.Dock="Bottom" Content="분류 관리" Click="OpenManagement" Margin="0,8,0,0" TabIndex="12"/>
-                        <ListBox x:Name="RandomCategories" SelectionMode="Multiple" IsSynchronizedWithCurrentItem="False"
+                        <TextBlock DockPanel.Dock="Top" Text="분류" FontSize="15" FontWeight="SemiBold" Margin="6,0,0,8"/>
+                        <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0" x:Name="CheckActions">
+                            <Button DockPanel.Dock="Right" Content="모두 해제" Click="ClearChecks" FontSize="12" Padding="8,3" MinHeight="26" Margin="6,0,0,0" AutomationProperties.Name="체크 모두 해제"/>
+                            <Button Content="모두 체크" Click="CheckAll" FontSize="12" Padding="8,3" MinHeight="26" AutomationProperties.Name="활성 분류 모두 체크"/>
+                        </DockPanel>
+                        <ListBox x:Name="RandomCategories" Tag="{Binding ElementName=LibraryBrowser,Path=DataContext.SelectedCategory}" SelectionMode="Multiple" IsSynchronizedWithCurrentItem="False"
                                  Background="Transparent" BorderThickness="0" TabIndex="10" KeyboardNavigation.TabNavigation="Continue"
                                  SelectionChanged="RandomSelectionChanged" AutomationProperties.Name="랜덤 감상할 분류"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -119,11 +222,11 @@
                             </ListBox.ItemContainerStyle>
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <DockPanel Height="38">
-                                        <CheckBox VerticalAlignment="Center" Margin="8,0,4,0" IsEnabled="{Binding IsEnabled}"
+                                    <DockPanel Height="36" Background="Transparent">
+                                        <CheckBox VerticalAlignment="Center" Padding="0" Margin="4,0,2,0" ToolTip="랜덤 감상에 포함" IsEnabled="{Binding IsEnabled}"
                                                   AutomationProperties.Name="{Binding Name, StringFormat={}{0} 랜덤 포함}"
                                                   IsChecked="{Binding RelativeSource={RelativeSource AncestorType=ListBoxItem}, Path=IsSelected, Mode=TwoWay}"/>
-                                        <Button Click="BrowseCategory" Padding="6,2" Background="Transparent" BorderThickness="0"
+                                        <Button Click="BrowseCategory" Style="{StaticResource Navigation}"
                                                 HorizontalContentAlignment="Stretch" AutomationProperties.Name="{Binding Name}" ToolTip="{Binding Name}">
                                             <DockPanel>
                                                 <TextBlock DockPanel.Dock="Right" FontSize="11" VerticalAlignment="Center" Margin="4,0,0,0">
@@ -159,6 +262,7 @@
                 </DockPanel>
                 <views:CategoryEditorView x:Name="CategoryEditor"/>
             </DockPanel>
+            <views:FolderSetupView x:Name="FolderSetup" Visibility="Collapsed"/>
         </Grid>
     </DockPanel>
 </Window>

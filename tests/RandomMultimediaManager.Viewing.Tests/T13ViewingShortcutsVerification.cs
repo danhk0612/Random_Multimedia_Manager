@@ -1,8 +1,10 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -117,6 +119,23 @@ internal static class T13ViewingShortcutsVerification
                 "W3 embedded comic replaces the open prompt with page tools below the image");
             var displayMode = FindElement<ComboBox>(comicContent, control => control.Name == "DisplayModeBox");
             var zoomText = FindElement<TextBlock>(comicContent, control => control.Name == "ZoomText");
+            var fitMode = FindElement<ComboBox>(comicContent, control => control.Name == "FitModeBox");
+            var direction = FindElement<ComboBox>(comicContent, control => control.Name == "DirectionBox");
+            var originalWidth = window.Width;
+            window.Width = window.MinWidth;
+            foreach (var choice in direction.Items.Cast<ComboBoxItem>())
+            {
+                direction.SelectedItem = choice;
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var label = FindElement<ContentPresenter>(direction, p => p.IsVisible && Equals(p.Content, choice.Content));
+                var text = new FormattedText((string)choice.Content, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                    new Typeface(direction.FontFamily, direction.FontStyle, direction.FontWeight, direction.FontStretch),
+                    direction.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(direction).PixelsPerDip);
+                Check(label.ActualWidth + 1 >= text.Width && direction.TranslatePoint(new Point(direction.ActualWidth, 0), window).X <= window.ActualWidth,
+                    $"Comic reading direction fits at minimum width: {choice.Tag}");
+            }
+            direction.SelectedIndex = 0;
+            window.Width = originalWidth;
             displayMode.SelectedItem = displayMode.Items.Cast<ComboBoxItem>()
                 .Single(item => Equals(item.Tag?.ToString(), "SinglePage"));
             int page = window.Current!.Capture(window.Coordinator.View.ActiveToken!).ComicPageIndex!.Value;
@@ -158,7 +177,15 @@ internal static class T13ViewingShortcutsVerification
             Check(Route(window, Key.OemMinus, ModifierKeys.Control, false), "T13 Ctrl+Minus is recognized");
             await Wait(() => zoomText.Text == "121%", "T13 Ctrl+Minus uses the existing zoom scale");
             Check(Route(window, Key.D0, ModifierKeys.Control, false), "T13 Ctrl+0 is recognized");
-            await Wait(() => zoomText.Text == "FitWindow", "T13 Ctrl+0 selects the existing window fit mode");
+            bool IsWindowFit() => fitMode.SelectedItem is ComboBoxItem selected &&
+                Equals(selected.Tag, "FitWindow") && zoomText.Text.Length == 0;
+            await Wait(IsWindowFit, "T13 Ctrl+0 selects the existing window fit mode");
+            ClickButton(window, "+");
+            Check(fitMode.SelectedIndex == -1 && zoomText.Text == "110%", "Manual zoom clears the preset");
+            ClickButton(window, "−");
+            Check(zoomText.Text == "100%", "Zoom-out button uses the existing zoom scale");
+            fitMode.SelectedItem = fitMode.Items.Cast<ComboBoxItem>().Single(item => Equals(item.Tag, "FitWindow"));
+            Check(IsWindowFit(), "Choosing window fit again exits manual zoom");
             Check(!Route(window, Key.F, ModifierKeys.Control, false), "T13 modified letter is not treated as an unmodified shortcut");
 
             var days = (TextBox)window.FindName("Days");
@@ -360,6 +387,28 @@ internal static class T13ViewingShortcutsVerification
             await Wait(() => Math.Abs(videoMedia.Video!.Snapshot(videoMedia.VideoVisit).Progress.VideoPositionMs!.Value - afterLeft) < 250
                 && videoControlsEnabled(window),
                 "T13 Left seeks back five seconds within duration");
+
+            var timeline = (Slider)window.FindName("Position");
+            long VideoPosition() => videoMedia.Video!.Snapshot(videoMedia.VideoVisit).Progress.VideoPositionMs!.Value;
+            await Wait(() => timeline.IsEnabled && Math.Abs(timeline.Value - afterLeft) < 250 &&
+                timeline.Maximum == videoSnapshot.DurationMs, "Paused timeline caught up");
+            double target = Math.Min(timeline.Value + 5000, timeline.Maximum);
+            Slider.IncreaseSmall.Execute(null, timeline);
+            await Wait(() => Math.Abs(VideoPosition() - target) < 250 && videoControlsEnabled(window),
+                "Timeline keyboard step seeks by five seconds");
+            var thumb = FindElement<Thumb>(timeline, t => t.IsVisible);
+            thumb.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+            timeline.Value = 1250;
+            Check(!GetField<bool>(window, "busy") && Math.Abs(VideoPosition() - target) < 250,
+                "Dragging the timeline defers seek until release");
+            thumb.RaiseEvent(new DragCompletedEventArgs(0, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
+            await Wait(() => Math.Abs(VideoPosition() - 1250) < 250 && videoControlsEnabled(window),
+                "Releasing the timeline seeks to the selected position");
+            thumb.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+            timeline.Value = 3200;
+            thumb.RaiseEvent(new DragCompletedEventArgs(0, 0, true) { RoutedEvent = Thumb.DragCompletedEvent });
+            await Wait(() => Math.Abs(timeline.Value - 1250) < 250 && Math.Abs(VideoPosition() - 1250) < 250,
+                "Canceled timeline drag reverts to playback without seeking");
 
             bool muteBefore = videoMedia.Video!.AppMuted;
             var muteKey = PressKey(window, Key.M);
