@@ -86,6 +86,10 @@ internal static class T17Verification
             var nested = Add(Path.Combine("nested", "alpha.mp4"), category);
             await browser.RefreshAsync();
             var snapshot = database.GetSessionSnapshot();
+            var scoped = database.GetSessionSnapshot(new HashSet<Guid> { category.Id });
+            Check(scoped.Items.SequenceEqual(snapshot.Items.Where(item => item.CategoryId == category.Id)) &&
+                scoped.LastViewed.OrderBy(x => x.Key).SequenceEqual(snapshot.LastViewed.OrderBy(x => x.Key)),
+                "Library browser optimization preserves scoped random candidate ID order, flags and last visits");
             var expected = snapshot.Items.Where(item => item.CategoryId == category.Id)
                 .Select(item => new LibraryFileRow(item, category.Name,
                     snapshot.LastViewed.TryGetValue(item.Id, out long time) ? time : null))
@@ -185,6 +189,106 @@ internal static class T17Verification
             await browser.RefreshAsync();
             Check(browser.SortColumn == LibrarySort.Recent && browser.SortDescending && Order(alpha, tied, gamma, nested, beta)
                 && browser.SelectedItem is null, "Library sort persists across categories without carrying over selection");
+            // Change the sort and filter while the previous snapshot is still being loaded.
+            browser.SelectedItem = browser.VisibleItems.Single(row => row.Item.Id == nested.Id);
+            async Task<int> ChangeDuringRefresh(Func<Task> change)
+            {
+                var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var resume = new ManualResetEventSlim();
+                int queries = 0;
+                database.QueryObserver = _ =>
+                {
+                    queries++;
+                    started.TrySetResult();
+                    if (!resume.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("T17 delayed category read");
+                };
+                try
+                {
+                    var refresh = browser.RefreshAsync();
+                    await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    var update = change();
+                    resume.Set();
+                    await Task.WhenAll(refresh, update);
+                    return queries;
+                }
+                finally
+                {
+                    resume.Set();
+                    database.QueryObserver = null;
+                }
+            }
+            int queries = await ChangeDuringRefresh(() =>
+            {
+                browser.SortBy(LibrarySort.Excluded);
+                browser.SearchText = "a";
+                return Task.CompletedTask;
+            });
+            Check(queries == 1 && Order(nested, beta, alpha, gamma) &&
+                ReferenceEquals(browser.SelectedItem, browser.VisibleItems[0]),
+                "Library publishes one category snapshot with current sort, filter and selection");
+            await ChangeDuringRefresh(() => browser.ToggleFlagAsync(browser.SelectedItem!, favorite: true));
+            Check(browser.SelectedItem?.Item is { IsFavorite: true } updated && updated.Id == nested.Id &&
+                updated == database.GetSessionItem(nested.Id) && Order(nested, beta, alpha, gamma),
+                "Library refresh cannot overwrite a favorite changed while the previous snapshot was sorting");
+
+            browser.ResetFilters();
+            const long day = 86_400_000;
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            database.SaveSettings(new(2));
+            database.SetTemporaryExclusion(alpha.Id, true, now - day);
+            database.SetTemporaryExclusion(beta.Id, true, now);
+            database.SetTemporaryExclusion(tied.Id, true, now - 3 * day);
+            await browser.RefreshAsync();
+            LibraryFileRow Row(MediaItem item) => browser.VisibleItems.Single(row => row.Item.Id == item.Id);
+            Check(Order(alpha, nested, beta, gamma, tied) &&
+                Row(alpha) is { TemporarilyExcluded: true, ExclusionLabel: "기간 제외", Item.IsRandomExcluded: false } &&
+                Row(alpha).ExcludedUntilUtc == now + day &&
+                Row(beta) is { TemporarilyExcluded: true, ExclusionLabel: "랜덤 제외", Item.IsRandomExcluded: true } &&
+                Row(tied) is { TemporarilyExcluded: false, ExclusionLabel: "랜덤 포함" },
+                "Library exclusion order combines active periods and permanent flags, with permanent labels first");
+            browser.SelectedExcludedFilter = browser.ExcludedFilters.Single(filter => filter.Value == true);
+            Check(Order(alpha, nested, beta), "Library exclusion filter includes temporary exclusions");
+            browser.SelectedExcludedFilter = browser.ExcludedFilters.Single(filter => filter.Value == false);
+            Check(Order(gamma, tied) && browser.NextExclusionExpiryUtc == now + day,
+                "Library tracks the earliest active expiry even when its row is filtered out");
+            database.SetTemporaryExclusion(alpha.Id, true, now - 3 * day);
+            await browser.RefreshAsync();
+            Check(Order(alpha, gamma, tied) && browser.NextExclusionExpiryUtc == now + 2 * day &&
+                !database.GetSessionItem(alpha.Id).IsRandomExcluded && database.GetSessionItem(beta.Id).IsRandomExcluded,
+                "Library expiration restores a filtered row without changing permanent exclusion flags");
+            var expired = Row(tied);
+            browser.SelectedItem = expired;
+            await browser.ToggleTemporaryAsync(expired);
+            long? expires = database.GetTemporaryExclusion(tied.Id, now);
+            Check(browser.ExclusionDays == 2 && expires is long timestamp && Order(alpha, gamma) &&
+                browser.SelectedItem is null && browser.StatusMessage.Contains("2일") &&
+                browser.StatusMessage.Contains(DateTimeOffset.FromUnixTimeMilliseconds(timestamp)
+                    .ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")),
+                "Library temporary exclusion reports the actual local expiry and reapplies the inclusion filter");
+
+            browser.ResetFilters();
+            database.SaveSettings(new(0));
+            await browser.RefreshAsync();
+            browser.SelectedItem = Row(tied);
+            await browser.ToggleTemporaryAsync(expired);
+            Check(database.GetTemporaryExclusion(tied.Id, now) == expires,
+                "Library ignores a temporary exclusion request from a stale row");
+            await browser.ToggleTemporaryAsync(browser.SelectedItem!);
+            Check(browser.ExclusionDays == 0 && browser.StatusMessage.Contains("해제") &&
+                browser.SelectedItem?.Item.Id == tied.Id && database.GetTemporaryExclusion(tied.Id, now) is null,
+                "Library zero days still allows removing an existing temporary exclusion");
+            await browser.ToggleTemporaryAsync(browser.SelectedItem!);
+            Check(browser.StatusMessage.Contains("1일 이상") && database.GetTemporaryExclusion(tied.Id, now) is null,
+                "Library zero days blocks creating a temporary exclusion");
+
+            var empty = new Category(Guid.NewGuid(), "Empty", MediaType.Comic);
+            database.SaveCategory(empty);
+            database.SaveSettings(new(3));
+            browser.SelectedCategory = empty;
+            Check(browser.NextExclusionExpiryUtc is null, "Library clears the expiry timer when switching categories");
+            await browser.RefreshAsync();
+            Check(browser.VisibleItems.Count == 0 && browser.ExclusionDays == 3,
+                "Library reads the exclusion period even for a category with no files");
             Check(database.GetItems(category.Id).Single(item => item.Id == alpha.Id).IsFavorite,
                 "T17 browsing filters do not modify stored item flags");
         }

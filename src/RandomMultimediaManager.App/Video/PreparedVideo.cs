@@ -224,6 +224,11 @@ public sealed class PreparedVideo : IAsyncDisposable
         // The native AVI demuxer can split AC3 frames and cause repeated audio format changes.
         if (System.IO.Path.GetExtension(path).Equals(".avi", StringComparison.OrdinalIgnoreCase))
             options.Add("--demux=avformat");
+        // Limit read-ahead on local hardware playback so the paused D3D11VA decoder
+        // can return its H.264 surfaces during a hand-off without stalling Stop.
+        if (hardware && System.IO.Path.GetPathRoot(path) is { Length: 3 } root &&
+            new DriveInfo(root).DriveType == DriveType.Fixed)
+            options.Add("--file-caching=175");
         var engine = new LibVLC(true, options.ToArray());
         VlcMedia? media = null;
         MediaPlayer? player = null;
@@ -440,6 +445,60 @@ public sealed class PreparedVideo : IAsyncDisposable
     public bool SetAudioTrack(VideoVisit token, int id) { RequireVisit(token); return !AudioUnavailable && player.SetAudioTrack(id); }
     public bool SetSubtitleTrack(VideoVisit token, int id) { RequireVisit(token); return player.SetSpu(id); }
     public int SelectedSubtitleTrack(VideoVisit token) { RequireVisit(token); return player.Spu; }
+    internal (int Id, int Count, string? ExternalPath) SubtitleSelection(VideoVisit token)
+    {
+        int id = SelectedSubtitleTrack(token);
+        int count = Math.Max(0, player.SpuCount);
+        if (id >= 0)
+        {
+            foreach (var (path, loaded) in loadedExternalSubtitles)
+                if (loaded.TrackId == id) return (id, count, path);
+        }
+        return (id, count, null);
+    }
+
+    internal Task<bool> SetSubtitleTrackAsync(VideoVisit token, int id) =>
+        OwnIo(() => SelectSubtitleCoreAsync(token, id));
+
+    private async Task<bool> SelectSubtitleCoreAsync(VideoVisit token, int id)
+    {
+        RequireVisit(token);
+        if (player.Spu == id) return true;
+        if (!player.SetSpu(id)) return false;
+
+        // libVLC discards the current cue on deselection. Only re-read a cached
+        // external track, without restarting playback or changing the saved end.
+        var state = player.State;
+        if (id < 0 || RestoredCompleted || !player.IsSeekable || state is not (VLCState.Playing or VLCState.Paused)
+            || !loadedExternalSubtitles.Values.Any(track => track.TrackId == id)) return true;
+
+        if (state == VLCState.Playing)
+        {
+            // At other playback rates libVLC 3 can jump or stall on a same-time seek.
+            // At 1x use a fresh clock sample, never a stale position or an offset.
+            if (player.Rate != 1f) return true;
+            var tick = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Advanced(object? sender, MediaPlayerTimeChangedEventArgs e) => tick.TrySetResult();
+            player.TimeChanged += Advanced;
+            try { await Task.WhenAny(tick.Task, Task.Delay(600)); }
+            finally { player.TimeChanged -= Advanced; }
+            RequireVisit(token);
+            if (ioClosing || !tick.Task.IsCompleted) return player.Spu == id;
+        }
+        await NativeAsync("subtitle", () =>
+        {
+            if (player.Spu == id && player.IsSeekable && player.State == state
+                && (state == VLCState.Paused || player.Rate == 1f))
+            {
+                long time = player.Time;
+                if (time >= 0 && time < player.Length) player.Time = time;
+            }
+            return true;
+        });
+        RequireVisit(token);
+        return player.Spu == id;
+    }
+
     public bool DisableSubtitles(VideoVisit token)
     {
         RequireVisit(token);
@@ -510,7 +569,7 @@ public sealed class PreparedVideo : IAsyncDisposable
 
         if (loadedExternalSubtitles.TryGetValue(fullPath, out LoadedExternalSubtitle? loaded))
         {
-            bool selected = player.Spu == loaded.TrackId || player.SetSpu(loaded.TrackId);
+            bool selected = await SelectSubtitleCoreAsync(token, loaded.TrackId);
             return new(selected, selected ? null : "이미 불러온 외부 자막을 다시 선택하지 못했습니다.",
                 fullPath, loaded.EncodingName, loaded.TrackId, loaded.TemporaryPath);
         }

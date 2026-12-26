@@ -155,7 +155,7 @@
    <Border Style="{StaticResource Bar}">
     <StackPanel x:Name="SessionControls">
      <DockPanel>
-      <Button DockPanel.Dock="Left" Content="‹ 목록으로 돌아가기" Click="ReturnToLibrary" ToolTip="감상을 끝내고 라이브러리로 돌아가기" Margin="0,0,12,0"/>
+      <Button x:Name="ReturnButton" DockPanel.Dock="Left" Content="‹ 목록으로 돌아가기" Click="ReturnToLibrary" ToolTip="감상을 끝내고 라이브러리로 돌아가기" Margin="0,0,12,0"/>
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
        <CheckBox x:Name="Favorite" Content="즐겨찾기" Click="FavoriteChanged" ToolTip="즐겨찾기 전환 (F)"/>
        <CheckBox x:Name="Suppressed" Content="이번 감상 기록 제외" Click="SuppressedChanged" ToolTip="이번 감상 기록만 제외 (I)"/>
@@ -176,17 +176,21 @@
                 AutomationProperties.Name="랜덤 감상할 분류"/>
       </DockPanel>
       <StackPanel Grid.Column="1">
-       <TextBlock Style="{StaticResource Label}" Text="감상 설정 · 다음 열기부터 적용" Margin="0,0,0,6"/>
+       <TextBlock Style="{StaticResource Label}" Text="감상 설정 · 최근 감상과 파일 기간 제외에 사용" Margin="0,0,0,6"/>
        <StackPanel Orientation="Horizontal">
         <TextBlock Style="{StaticResource Label}" Text="최근 감상 제외"/>
-        <TextBox x:Name="Days" Width="58" Padding="4" Margin="8,0,4,0" AutomationProperties.Name="최근 감상 제외 일수"/>
+        <TextBox x:Name="Days" Width="58" Padding="4" Margin="8,0,4,0" AutomationProperties.Name="최근 감상 제외 일수"
+                  ToolTip="기본 7일 · 파일 우클릭의 기간 제외에도 적용합니다. 0일로 저장하면 새 기간 제외를 끕니다."/>
         <TextBlock Style="{StaticResource Label}" Text="일"/>
         <ComboBox x:Name="ResumeModeBox" MinWidth="110" Margin="12,0,8,0" SelectedIndex="0" AutomationProperties.Name="재생 시작 위치">
          <ComboBoxItem Content="이어보기"/><ComboBoxItem Content="처음부터"/>
         </ComboBox>
         <Button x:Name="SaveOptions" Content="설정 저장" Click="SaveSettings"/>
        </StackPanel>
-       <CheckBox x:Name="Excluded" Content="이 파일 영구 랜덤 제외" Margin="0,12,0,0" Click="ExcludedChanged"/>
+       <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+        <CheckBox x:Name="Period" Content="기간 제외" Click="PeriodChanged" Margin="0,0,18,0"/>
+        <CheckBox x:Name="Excluded" Content="이 파일 영구 랜덤 제외" Click="ExcludedChanged"/>
+       </StackPanel>
       </StackPanel>
      </Grid>
     </StackPanel>
@@ -194,6 +198,8 @@
    <Border Style="{StaticResource Bar}" Padding="14,0,14,0">
     <StackPanel>
      <DockPanel>
+      <TextBlock x:Name="LaunchWarning" DockPanel.Dock="Top" Style="{StaticResource Label}" FontSize="13"
+                 TextTrimming="CharacterEllipsis" Margin="0,0,0,4" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
       <TextBlock x:Name="FolderScope" DockPanel.Dock="Top" Style="{StaticResource Label}" FontSize="13"
                  TextTrimming="CharacterEllipsis" Margin="0,0,0,4" Visibility="Collapsed"/>
       <TextBlock DockPanel.Dock="Left" Style="{StaticResource Label}" FontWeight="SemiBold" Margin="0,0,16,8"

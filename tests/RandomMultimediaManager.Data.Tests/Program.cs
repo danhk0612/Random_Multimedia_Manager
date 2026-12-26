@@ -67,7 +67,7 @@ Run("initialization, settings persistence, pragmas, foreign keys", path =>
     }
     using (var db = LibraryDatabase.Open(path)) Check(db.GetSettings() == new AppSettings(0, ResumeMode.FromStart));
     using var c = Connect(path);
-    Check(Number(c, "PRAGMA user_version") == 2);
+    Check(Number(c, "PRAGMA user_version") == 3);
     Check(Number(c, "SELECT count(*) FROM AppSettings") == 1);
     using var cmd = c.CreateCommand(); cmd.CommandText = "PRAGMA journal_mode";
     Check((string)cmd.ExecuteScalar()! == "wal");
@@ -75,6 +75,87 @@ Run("initialization, settings persistence, pragmas, foreign keys", path =>
     Reject(() => Sql(c, "INSERT INTO CategorySource VALUES('s','absent','x','X',1,1)"));
     Reject(() => Sql(c, "INSERT INTO AppSettings VALUES(2,7,'Resume')"));
     Reject(() => Sql(c, "UPDATE AppSettings SET HistoryExclusionDays=36501"));
+});
+Run("v2 to v3 preserves settings, flags, sources, history, receipts and resume position", path =>
+{
+    var settings = new AppSettings(17, ResumeMode.FromStart);
+    MediaItem item;
+    VisitCommitRequest visit;
+    CategorySource source;
+    using (var db = LibraryDatabase.Open(path))
+    {
+        item = Seed(db);
+        source = db.AddSource(new(Guid.NewGuid(), item.CategoryId, @"C:\Media", @"C:\MEDIA"));
+        db.SetFavorite(item.Id, true);
+        db.SetRandomExcluded(item.Id, true);
+        db.SaveSettings(settings);
+        visit = Visit(item);
+        Check(db.CommitVisit(visit).Status == CommitStatus.Committed);
+    }
+    // Recreate the previous release's populated schema inside this test's disposable database.
+    using (var c = Connect(path)) Sql(c, "DROP TABLE TemporaryExclusion; PRAGMA user_version=2;");
+    using (var db = LibraryDatabase.Open(path))
+    {
+        Check(db.GetSettings() == settings && db.GetSources(item.CategoryId).Single() == source);
+        Check(db.GetSessionItem(item.Id) == (item with { IsFavorite = true, IsRandomExcluded = true }));
+        Check(db.GetTemporaryExclusion(item.Id, 0) is null);
+        Check(db.GetHistory(item.Id).Count == 1 && db.GetProgress(item.Id)!.Position.VideoPositionMs == 10);
+        Check(db.CommitVisit(visit).Status == CommitStatus.AlreadyCommitted);
+    }
+    using var upgraded = Connect(path);
+    Check(Number(upgraded, "PRAGMA user_version") == 3);
+    Check(Number(upgraded, "SELECT count(*) FROM TemporaryExclusion") == 0);
+    Reject(() => Sql(upgraded, $"INSERT INTO TemporaryExclusion VALUES('{item.Id:D}',-1)"));
+    Reject(() => Sql(upgraded, "INSERT INTO TemporaryExclusion VALUES('absent',1)"));
+});
+Run("failed v2 to v3 migration rolls back table creation and version", path =>
+{
+    using (var db = LibraryDatabase.Open(path)) db.SaveSettings(new AppSettings(14));
+    using (var c = Connect(path))
+        Sql(c, "DROP TABLE TemporaryExclusion; PRAGMA user_version=2; PRAGMA ignore_check_constraints=ON; UPDATE AppSettings SET ResumeMode='Invalid';");
+    Reject(() => { using var db = LibraryDatabase.Open(path); });
+    using var check = Connect(path);
+    Check(Number(check, "PRAGMA user_version") == 2);
+    Check(Number(check, "SELECT count(*) FROM sqlite_schema WHERE name='TemporaryExclusion'") == 0);
+    Check(Number(check, "SELECT HistoryExclusionDays FROM AppSettings WHERE Id=1") == 14);
+});
+Run("timed exclusion is per category, durable, reversible and independent of actual visits", path =>
+{
+    const long now = 1_800_000_000_000, day = 86_400_000;
+    MediaItem a, b;
+    using (var db = LibraryDatabase.Open(path))
+    {
+        a = Seed(db); b = Seed(db);
+        foreach (var item in new[] { a, b })
+            db.AddSource(new(Guid.NewGuid(), item.CategoryId, @"C:\Media", @"C:\MEDIA"));
+        Check(db.SetTemporaryExclusion(a.Id, true, now) == now + 7 * day);
+        Check(db.GetTemporaryExclusion(b.Id, now) is null);
+        db.SaveSettings(new AppSettings(0));
+    }
+    using var reopened = LibraryDatabase.Open(path);
+    var selected = new HashSet<Guid> { a.CategoryId, b.CategoryId };
+    IReadOnlyList<MediaItem> Candidates(long t, WindowsPath? folder = null) =>
+        CandidatePolicy.GetCandidates(reopened.GetSessionSnapshot(selected, folder), selected,
+            new HashSet<Guid>(), new HashSet<string>(), t, reopened.GetSettings().HistoryExclusionDays);
+    long until = now + 7 * day;
+    Check(reopened.GetTemporaryExclusion(a.Id, until - 1) == until);
+    Check(Candidates(until - 1).Single().Id == b.Id && Candidates(until).Count == 2);
+    Check(Candidates(until - 1, WindowsPath.Normalize(@"C:\Media")).Single().Id == b.Id);
+    Check(reopened.GetTemporaryExclusion(a.Id, until) is null);
+    Check(reopened.GetSessionSnapshot(new HashSet<Guid> { b.CategoryId }).ExcludedUntil.Count == 0);
+    Check(reopened.GetSessionSnapshot(selected, WindowsPath.Normalize(@"C:\Media\Sub")).ExcludedUntil.Count == 0);
+    Reject(() => reopened.SetTemporaryExclusion(b.Id, true, now));
+    Check(reopened.SetTemporaryExclusion(a.Id, false, now) is null && Candidates(now).Count == 2);
+    reopened.SaveSettings(new AppSettings(1));
+    reopened.SetRandomExcluded(a.Id, true);
+    Check(reopened.SetTemporaryExclusion(a.Id, true, now) == now + day);
+    Check(reopened.SetTemporaryExclusion(a.Id, false, now) is null && Candidates(now).Single().Id == b.Id);
+    reopened.SetRandomExcluded(a.Id, false);
+    Check(reopened.GetHistory(a.Id).Count == 0 && reopened.GetProgress(a.Id) is null);
+    Check(reopened.CommitVisit(Visit(a, now)).Status == CommitStatus.Committed);
+    Check(reopened.SetTemporaryExclusion(a.Id, true, now + day) == now + 2 * day);
+    Check(Candidates(now + day).Single().Id == b.Id && Candidates(now + 2 * day).Count == 2);
+    Check(reopened.GetHistory(a.Id).Count == 1 && reopened.GetProgress(a.Id)!.Position.VideoPositionMs == 10);
 });
 Run("category and source editing preserves items", path =>
 {
@@ -231,7 +312,7 @@ Run("initial migration failure leaves empty database", path =>
 Run("higher version refuses writes", path =>
 {
     using (var db = LibraryDatabase.Open(path)) db.SaveSettings(new AppSettings(30));
-    using (var c = Connect(path)) Sql(c,"PRAGMA user_version=3;");
+    using (var c = Connect(path)) Sql(c,"PRAGMA user_version=4;");
     var before = File.ReadAllBytes(path);
     Reject(() => { using var db = LibraryDatabase.Open(path); });
     Check(before.AsSpan().SequenceEqual(File.ReadAllBytes(path)));

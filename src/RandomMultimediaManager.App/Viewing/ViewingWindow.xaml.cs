@@ -38,6 +38,8 @@ public partial class ViewingWindow : Window
     public string? CloseError { get; private set; }
     private bool busy, allowClose, closing, seeking, refreshing, fullscreen, fullscreenControlsVisible = true;
     private bool updatingPosition;
+    private int exclusionDays;
+    private long? excludedUntil;
     private Point lastFullscreenPointer;
     private bool imeComposing;
     private int modalInputDepth;
@@ -91,11 +93,14 @@ public partial class ViewingWindow : Window
                 var active = (await Task.Run(() => randomFolder is null
                     ? database.GetCategories() : database.GetFolderCategories(randomFolder))).Where(c => c.IsEnabled).ToArray();
                 Categories.ItemsSource = active;
-                Days.Text = settings.HistoryExclusionDays.ToString();
+                exclusionDays = settings.HistoryExclusionDays;
+                Days.Text = exclusionDays.ToString();
                 ResumeModeBox.SelectedIndex = settings.ResumeMode == ResumeMode.Resume ? 0 : 1;
                 if (initialManualItemId is null && requested is null)
                 {
-                    Status.Text = "분류를 선택해 랜덤 감상을 시작하거나 라이브러리에서 파일을 여세요.";
+                    Status.Text = active.Length == 0
+                        ? "감상할 분류가 없습니다. 관리 화면에서 폴더를 등록하거나 분류를 활성화하세요."
+                        : "분류를 선택해 랜덤 감상을 시작하거나 라이브러리에서 파일을 여세요.";
                     return;
                 }
                 if (closing || exitRequested || applicationClosing) return;
@@ -135,6 +140,7 @@ public partial class ViewingWindow : Window
         ExternalSubtitles.ItemsSource = null; AudioTracks.ItemsSource = null; SubtitleTracks.ItemsSource = null;
         Favorite.IsChecked = media.Item.IsFavorite;
         Excluded.IsChecked = media.Item.IsRandomExcluded;
+        excludedUntil = null;
         FileTitle.Text = Path.GetFileName(media.Item.Path);
         FileTitle.ToolTip = media.Item.Path;
         Title = $"감상 — {FileTitle.Text}";
@@ -148,9 +154,25 @@ public partial class ViewingWindow : Window
         FileTitle.ToolTip = null;
         Title = "랜덤 감상";
         Favorite.IsChecked = Suppressed.IsChecked = Excluded.IsChecked = false;
+        excludedUntil = null;
         ApplyFullscreenControlsVisibility();
     }
-    private async void ReturnToLibrary(object sender, RoutedEventArgs e) => await RequestCloseAsync();
+    internal bool ReturnRequested { get; private set; }
+
+    private async void ReturnToLibrary(object sender, RoutedEventArgs e)
+    {
+        ReturnRequested = true;
+        // A failed visit save keeps the pending close. Retry must return to the
+        // manager even if this was the only window visible at launch.
+        if (!await RequestCloseAsync() && !closeAfterRetry) ReturnRequested = false;
+    }
+
+    internal void ShowLaunchWarning(string message)
+    {
+        LaunchWarning.Text = message;
+        LaunchWarning.ToolTip = message;
+        LaunchWarning.Visibility = Visibility.Visible;
+    }
 
     private void ShowStatus(string message, string? detail = null)
     {
@@ -173,6 +195,7 @@ public partial class ViewingWindow : Window
             && !database.IsDeletionBlocked(Current.Item.PathKey);
         RecoveryButton.IsEnabled = !busy && !closing && !exitRequested && deletions?.Pending.Count > 0;
         bool failed = Coordinator.View.Phase == SessionPhase.SaveFailed;
+        UpdatePeriodControl();
         Favorite.IsEnabled = Suppressed.IsEnabled = Excluded.IsEnabled = Current is not null;
         RecoveryButton.Visibility = deletions?.Pending.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         RetryButton.Visibility = ResumeButton.Visibility = failed ? Visibility.Visible : Visibility.Collapsed;
@@ -238,8 +261,7 @@ public partial class ViewingWindow : Window
             ShowStatus(result.Error ?? message);
         if (Current is { } current)
         {
-            var item = (await Task.Run(() => database.GetItems(current.Item.CategoryId))).Single(i => i.Id == current.Item.Id);
-            Favorite.IsChecked = item.IsFavorite; Excluded.IsChecked = item.IsRandomExcluded;
+            await RefreshFlagsAsync(current);
             Suppressed.IsChecked = Coordinator.View.Pending?.SuppressHistory == true;
             if (!applicationClosing && !ReferenceEquals(before, current) && current.Video is not null)
             {
@@ -273,6 +295,7 @@ public partial class ViewingWindow : Window
         if (closing || exitRequested) return;
         var result = await Coordinator.DeleteCurrentAsync(Guid.NewGuid(), deletions, mode);
         ShowStatus(result.Error ?? "삭제 결과를 확인하세요.");
+        if (Current is { } current) await RefreshFlagsAsync(current);
         Suppressed.IsChecked = Coordinator.View.Pending?.SuppressHistory == true;
         if (Current?.Video is { } video)
         {
@@ -286,6 +309,7 @@ public partial class ViewingWindow : Window
         modalInputDepth++;
         try { await DeletionDialogs.RecoverAsync(deletions, this, Coordinator); }
         finally { modalInputDepth--; }
+        if (Current is { } current) await RefreshFlagsAsync(current);
         ShowStatus(deletions.Pending.Count == 0 ? "삭제 복구 처리를 완료했습니다." : "미해결 삭제 경로의 격리를 유지합니다.");
         Suppressed.IsChecked = Coordinator.View.Pending?.SuppressHistory == true;
     }, recovery: true);
@@ -364,12 +388,57 @@ public partial class ViewingWindow : Window
     private async void ResumeFailed(object s, RoutedEventArgs e) => await Run(async () =>
     {
         await Navigate(() => Coordinator.ResumeAfterSaveFailureAsync(Guid.NewGuid()), recovery: true);
-        if (Coordinator.View.Phase == SessionPhase.Active) { closing = false; closeAfterRetry = false; }
+        if (Coordinator.View.Phase == SessionPhase.Active)
+        {
+            closing = false;
+            closeAfterRetry = false;
+            ReturnRequested = false;
+        }
     }, recovery: true);
     private async void SuppressedChanged(object s, RoutedEventArgs e) => await Run(async () =>
     {
         if (Current?.Token is { } t) await Navigate(() => Coordinator.SetSuppressedAsync(Guid.NewGuid(), t, Suppressed.IsChecked == true));
     });
+    private void UpdatePeriodControl()
+    {
+        var end = excludedUntil;
+        Period.IsChecked = end.HasValue;
+        Period.IsEnabled = Current is not null && (end.HasValue || exclusionDays > 0);
+        Period.Content = end.HasValue ? "기간 제외 중" : exclusionDays == 0 ? "기간 제외 꺼짐" : $"{exclusionDays}일간 랜덤 제외";
+        Period.ToolTip = end is long until
+            ? $"{DateTimeOffset.FromUnixTimeMilliseconds(until).ToLocalTime():yyyy-MM-dd HH:mm}까지 제외합니다. 체크를 풀면 바로 해제됩니다."
+            : "최근 감상 제외 기간을 저장한 뒤 적용하세요. 감상 기록과 영구 제외는 유지됩니다.";
+    }
+
+    private async Task RefreshFlagsAsync(ViewingMedia media)
+    {
+        var (item, until) = await Task.Run(() => (database.GetSessionItem(media.Item.Id),
+            database.GetTemporaryExclusion(media.Item.Id, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())));
+        if (Current != media) return;
+        Favorite.IsChecked = item.IsFavorite;
+        Excluded.IsChecked = item.IsRandomExcluded;
+        excludedUntil = until;
+        UpdatePeriodControl();
+    }
+
+    private async void PeriodChanged(object sender, RoutedEventArgs e)
+    {
+        bool desired = Period.IsChecked == true;
+        await Run(async () =>
+        {
+            if (Current is not { } media) return;
+            try
+            {
+                long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                long? until = await Task.Run(() => database.SetTemporaryExclusion(media.Item.Id, desired, now));
+                ShowStatus(until is long end
+                    ? $"{DateTimeOffset.FromUnixTimeMilliseconds(end).ToLocalTime():yyyy-MM-dd HH:mm}까지 이 분류의 랜덤 감상에서 제외했습니다."
+                    : "기간 제외를 해제했습니다. 최근 감상과 영구 제외 설정은 유지됩니다.");
+            }
+            finally { await RefreshFlagsAsync(media); }
+        });
+    }
+
     private async Task SetFlag(bool favorite)
     {
         if (Current is not { } media) return;
@@ -378,11 +447,7 @@ public partial class ViewingWindow : Window
             bool desired = (favorite ? Favorite : Excluded).IsChecked == true;
             await Task.Run(() => { if (favorite) database.SetFavorite(media.Item.Id, desired); else database.SetRandomExcluded(media.Item.Id, desired); });
         }
-        finally
-        {
-            var item = (await Task.Run(() => database.GetItems(media.Item.CategoryId))).Single(i => i.Id == media.Item.Id);
-            Favorite.IsChecked = item.IsFavorite; Excluded.IsChecked = item.IsRandomExcluded;
-        }
+        finally { await RefreshFlagsAsync(media); }
     }
     private async void FavoriteChanged(object s, RoutedEventArgs e) => await Run(() => SetFlag(true));
     private async void ExcludedChanged(object s, RoutedEventArgs e) => await Run(() => SetFlag(false));
@@ -398,7 +463,8 @@ public partial class ViewingWindow : Window
         finally
         {
             var settings = await Task.Run(database.GetSettings);
-            Days.Text = settings.HistoryExclusionDays.ToString();
+            exclusionDays = settings.HistoryExclusionDays;
+            Days.Text = exclusionDays.ToString();
             ResumeModeBox.SelectedIndex = settings.ResumeMode == ResumeMode.Resume ? 0 : 1;
         }
     });
@@ -419,12 +485,30 @@ public partial class ViewingWindow : Window
     private async Task Tick()
     {
         if (busy) UpdateCancelButton();
+        if (!busy && excludedUntil <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+        {
+            excludedUntil = null;
+            UpdatePeriodControl();
+        }
         if (applicationClosing || busy || closing || exitRequested || Coordinator.View.Phase != SessionPhase.Active) return;
         try
         {
             if (Current?.Video is { } video)
             {
                 var snapshot = video.Snapshot(Current.VideoVisit);
+                // Stop drops tracks. On replay the list can return before a track is enabled.
+                if (!video.RestoredCompleted && snapshot.State is VLCState.Playing or VLCState.Paused or VLCState.Stopped or VLCState.Ended)
+                {
+                    var (id, count, _) = video.SubtitleSelection(Current.VideoVisit);
+                    int listed = SubtitleTracks.SelectedItem is TrackDescription track ? track.Id : -1;
+                    if (listed != id || SubtitleTracks.Items.Count != count)
+                    {
+                        string? label = RefreshTrackSelections(video, Current.VideoVisit);
+                        if (snapshot.State is VLCState.Stopped or VLCState.Ended) ShowStatus("영상을 재생한 뒤 자막을 선택하세요.");
+                        else if (id < 0) ShowStatus("자막이 꺼져 있습니다.");
+                        else if (label is not null) ShowStatus("자막: " + label);
+                    }
+                }
                 if (!seeking)
                 {
                     // A playback tick must not turn a programmatic slider update into another seek.
@@ -477,25 +561,65 @@ public partial class ViewingWindow : Window
     private void RefreshTracks(object s, RoutedEventArgs e)
     {
         if (Current?.Video is not { } video) return;
+        RefreshTrackSelections(video, Current.VideoVisit, includeAudio: true);
+    }
+
+    private string? RefreshTrackSelections(PreparedVideo video, VideoVisit visit, bool includeAudio = false)
+    {
+        var (id, _, path) = video.SubtitleSelection(visit);
         refreshing = true;
-        try { AudioTracks.ItemsSource = video.AudioTracks(Current.VideoVisit); SubtitleTracks.ItemsSource = video.SubtitleTracks(Current.VideoVisit); }
+        try
+        {
+            if (includeAudio) AudioTracks.ItemsSource = video.AudioTracks(visit);
+            SubtitleTracks.ItemsSource = video.SubtitleTracks(visit);
+            SubtitleTracks.SelectedItem = SubtitleTracks.Items.Cast<object>()
+                .FirstOrDefault(item => item is TrackDescription track && track.Id == id);
+            ExternalSubtitles.SelectedItem = ExternalSubtitles.Items.Cast<ExternalSubtitleCandidate>()
+                .FirstOrDefault(file => string.Equals(file.Path, path, StringComparison.OrdinalIgnoreCase));
+            return Path.GetFileName(path) ?? (SubtitleTracks.SelectedItem is TrackDescription track ? track.Name : null);
+        }
         finally { refreshing = false; }
     }
+
+    private Task SelectSubtitle(int id) => VideoCommand(async (video, visit) =>
+    {
+        bool selected = id < 0 ? video.DisableSubtitles(visit) : await video.SetSubtitleTrackAsync(visit, id);
+        if (applicationClosing || closing || exitRequested || Current?.Video != video) return;
+        string? label = RefreshTrackSelections(video, visit);
+        if (!selected) ShowStatus("자막 트랙을 변경하지 못했습니다.");
+        else if (id < 0) ShowStatus("자막을 껐습니다.");
+        else ShowStatus("자막: " + (label ?? id.ToString()));
+    });
     private async void AudioTrackChanged(object s, SelectionChangedEventArgs e) { if (!refreshing && AudioTracks.SelectedItem is TrackDescription track) await VideoAction((v,t) => v.SetAudioTrack(t,track.Id)); }
-    private async void SubtitleTrackChanged(object s, SelectionChangedEventArgs e) { if (!refreshing && SubtitleTracks.SelectedItem is TrackDescription track) await VideoAction((v,t) => v.SetSubtitleTrack(t,track.Id)); }
+    private async void SubtitleTrackChanged(object s, SelectionChangedEventArgs e)
+    {
+        if (!refreshing && SubtitleTracks.SelectedItem is TrackDescription track) await SelectSubtitle(track.Id);
+    }
     private async Task Subtitle(string path)
     {
         if (Current?.Video is not { } video) return;
         var current = Current;
         if (applicationClosing || closing || exitRequested) return;
-        var ticket = viewingAccess is null ? null : await viewingAccess.CheckAsync(current.Item.Path, CancellationToken.None);
-        if (applicationClosing || closing || exitRequested || Current != current) return;
-        var result = await video.LoadExternalSubtitleAsync(current.VideoVisit,path);
-        if (applicationClosing || closing || exitRequested || Current != current
-            || (ticket is not null && !viewingAccess!.IsCurrent(ticket))) return;
-        if (result.Success) ShowStatus("자막: " + Path.GetFileName(path));
-        else ShowStatus("자막을 열지 못했습니다. 영상 재생은 유지합니다.", result.Error);
-        RefreshTracks(this,new RoutedEventArgs());
+        bool StillCurrent() => !applicationClosing && !closing && !exitRequested && Current == current;
+        try
+        {
+            if (!video.RestoredCompleted && video.Snapshot(current.VideoVisit).State is VLCState.Stopped or VLCState.Ended)
+            {
+                ShowStatus("영상을 재생한 뒤 자막을 선택하세요.");
+                return;
+            }
+            var ticket = viewingAccess is null ? null : await viewingAccess.CheckAsync(current.Item.Path, CancellationToken.None);
+            if (!StillCurrent()) return;
+            var result = await video.LoadExternalSubtitleAsync(current.VideoVisit, path);
+            if (!StillCurrent() || (ticket is not null && !viewingAccess!.IsCurrent(ticket))) return;
+            if (result.Success) ShowStatus("자막: " + Path.GetFileName(path));
+            else ShowStatus("자막을 열지 못했습니다. 영상 재생은 유지합니다.", result.Error);
+        }
+        finally
+        {
+            // A rejected access check must not leave the attempted file selected and block retry.
+            if (StillCurrent()) RefreshTrackSelections(video, current.VideoVisit);
+        }
     }
     private async void ExternalChanged(object s, SelectionChangedEventArgs e) { if (!refreshing && ExternalSubtitles.SelectedItem is ExternalSubtitleCandidate c) await Run(() => Subtitle(c.Path)); }
     private async void LoadSubtitle(object s, RoutedEventArgs e) => await Run(async () =>
@@ -507,7 +631,7 @@ public partial class ViewingWindow : Window
         finally { modalInputDepth--; }
         if (selected == true && !closing && !exitRequested) await Subtitle(dialog.FileName);
     });
-    private async void DisableSubtitles(object s, RoutedEventArgs e) => await VideoAction((v,t) => v.DisableSubtitles(t));
+    private async void DisableSubtitles(object s, RoutedEventArgs e) => await SelectSubtitle(-1);
     private void BeginSeek(object sender, DragStartedEventArgs e) => seeking = true;
     private async void EndSeek(object sender, DragCompletedEventArgs e)
     {

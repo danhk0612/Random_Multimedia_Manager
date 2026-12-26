@@ -13,7 +13,7 @@ using RandomMultimediaManager.App.Views;
 using RandomMultimediaManager.Core;
 using SkiaSharp;
 
-internal static class FolderWorkflowVerification
+internal static partial class FolderWorkflowVerification
 {
     private static void Check(bool success, string message)
     {
@@ -50,32 +50,66 @@ internal static class FolderWorkflowVerification
     private static async Task VerifyLaunchAsync()
     {
         var path = WindowsPath.Normalize(@"C:\테스트 & 100%\작품 1");
-        Check(FolderLaunch.Parse([]) is null && FolderLaunch.Parse(["--random-folder", path.Path + @"\."]) == path,
+        var manager = LaunchRequest.Parse([]);
+        var play = LaunchRequest.Parse([], playerEntry: true);
+        var random = LaunchRequest.Parse(["--random-folder", path.Path + @"\."]);
+        Check(manager.Action == LaunchAction.Manager && play.Action == LaunchAction.Player &&
+            LaunchRequest.Parse(["--player"]) == play && random == new LaunchRequest(LaunchAction.RandomFolder, path),
             "ordinary launch and quoted folder argument");
         foreach (var invalid in new[] { new[] { "--random-folder" }, new[] { "--random-folder", "relative" },
-                     new[] { "--random-folder", @"\\?\C:\work" }, new[] { "--random-folder", "a", "b" } })
+                     new[] { "--random-folder", @"\\?\C:\work" }, new[] { "--random-folder", "a", "b" },
+                     new[] { "--bad", path.Path }, new[] { "--open-file", path.Path + @"\a.exe" },
+                     new[] { "--favorite-file", @"C:\a.mkv", @"D:\b.mkv" }, new[] { "--exclude-for-period", @"..\a.mkv" } })
         {
-            try { FolderLaunch.Parse(invalid); throw new InvalidOperationException("Invalid folder accepted"); }
+            try { LaunchRequest.Parse(invalid); throw new InvalidOperationException("Invalid folder accepted"); }
             catch (ArgumentException) { }
         }
         var name = $"RmmTest-{Guid.NewGuid():N}";
         var server = new FolderLaunch(name);
-        Task loop = server.ListenAsync(p => p is null ? FolderReply.Hidden : p == path ? FolderReply.Accepted : FolderReply.Busy);
+        LaunchRequest? received = null;
+        Task loop = server.ListenAsync(p =>
+        {
+            received = p;
+            return p == manager ? FolderReply.Hidden
+                : p.Action == LaunchAction.RandomFolder && p.Target != path ? FolderReply.Busy : FolderReply.Accepted;
+        });
         try
         {
             try { using var duplicate = new FolderLaunch(name); throw new InvalidOperationException("Two receivers"); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-            Check(await FolderLaunch.SendAsync(name, null) == FolderReply.Hidden, "ordinary launch respects privacy");
-            Check(await FolderLaunch.SendAsync(name, path) == FolderReply.Accepted, "another launcher forwards the exact path");
-            Check(await FolderLaunch.SendAsync(name, WindowsPath.Normalize(@"D:\")) == FolderReply.Busy,
+            Check(await FolderLaunch.SendAsync(name, manager) == FolderReply.Hidden, "ordinary launch respects privacy");
+            Check(await FolderLaunch.SendAsync(name, random) == FolderReply.Accepted && received == random, "another launcher forwards the exact path");
+            Check(await FolderLaunch.SendAsync(name, LaunchRequest.Parse(["--random-folder", @"D:\"])) == FolderReply.Busy,
                 "a busy receiver does not admit a second visit");
+            Check(await FolderLaunch.SendAsync(name, play) == FolderReply.Accepted && received == play,
+                "player activation stays distinct from manager activation");
+            var file = path.Path + @"\여름 1.MP4";
+            Check(LaunchRequest.Parse([file], playerEntry: true) == LaunchRequest.Parse(["--open-file", file]),
+                "player accepts an explicit supported file");
+            foreach (string option in new[] { "--add-folder", "--open-file", "--random-file-folder", "--manage-file",
+                         "--add-file-folder", "--favorite-file", "--exclude-for-period", "--exclude-file" })
+            {
+                var request = LaunchRequest.Parse([option, option == "--add-folder" ? path.Path : file]);
+                Check(await FolderLaunch.SendAsync(name, request) == FolderReply.Accepted && received == request,
+                    $"exact IPC action and Unicode target for {option}");
+            }
+            foreach (var invalid in new byte[][] { [0], [0,255], [0,(byte)LaunchAction.FavoriteFile,0xff] })
+            {
+                using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+                await client.ConnectAsync(3000);
+                await client.WriteAsync(BitConverter.GetBytes(invalid.Length));
+                await client.WriteAsync(invalid);
+                var response = new byte[1];
+                await client.ReadExactlyAsync(response);
+                Check(response[0] == (byte)FolderReply.Invalid, "invalid command frame is rejected");
+            }
             foreach (var fragment in new byte[][] { [1], [6, 0, 0, 0, 65], [255, 255, 255, 255] })
             {
                 using var abandoned = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
                 await abandoned.ConnectAsync(3000);
                 await abandoned.WriteAsync(fragment);
             }
-            Check(await FolderLaunch.SendAsync(name, path) == FolderReply.Accepted,
+            Check(await FolderLaunch.SendAsync(name, random) == FolderReply.Accepted,
                 "an abandoned launch does not break subsequent requests");
         }
         finally
@@ -98,10 +132,50 @@ internal static class FolderWorkflowVerification
         }
     }
 
+    private static async Task VerifyReattachmentAsync(MainWindow main, CategoryEditorViewModel editor,
+        LibraryBrowserViewModel browser, Category current)
+    {
+        // An explicit return from management must still reload newly saved categories.
+        Click(main.Manage);
+        editor.BeginNewCategory();
+        editor.CategoryName = "00 영상";
+        editor.CategoryMediaType = MediaType.Video;
+        Check((await editor.EditAsync(editor.SaveCategory)).Success, "add a category before the current one");
+        editor.SelectedCategory = editor.Categories.Single(c => c.Id == current.Id);
+        Click(main.BackToLibrary);
+        await Until(() => main.LibraryPane.IsVisible, "reload categories after editing");
+        Check(browser.Categories.Count == 2 && browser.Categories[1].Id == current.Id &&
+            browser.SelectedCategory?.Id == current.Id && browser.VisibleItems.Count == 2,
+            "management reload adds the new category and returns to the second category");
+
+        var view = main.LibraryBrowser;
+        var first = browser.Categories[0];
+        main.RandomCategories.SelectedItems.Add(first);
+        view.FileList.SelectedIndex = 1;
+        await browser.WaitForPendingReadsAsync();
+        var rowId = browser.VisibleItems[1].Item.Id;
+        bool SelectionMatches() => browser.SelectedCategory?.Id == current.Id &&
+            (view.CategoryPicker.SelectedItem as Category)?.Id == current.Id &&
+            browser.VisibleItems.Count == 2 && browser.VisibleItems.All(row => row.Item.CategoryId == current.Id) &&
+            browser.SelectedItem?.Item.Id == rowId && (view.FileList.SelectedItem as LibraryFileRow)?.Item.Id == rowId &&
+            main.RandomCategories.SelectedItems.Cast<Category>().Select(c => c.Id).ToHashSet().SetEquals([first.Id, current.Id]);
+        Check(SelectionMatches(), "second category, second row and both checks are selected before detaching");
+
+        var content = main.Content;
+        main.Content = null;
+        try { await Until(() => !view.IsLoaded, "detach library from the WPF tree"); }
+        finally { main.Content = content; }
+        await Until(() => view.IsLoaded, "reattach library to the WPF tree");
+        await browser.WaitForPendingReadsAsync();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Check(SelectionMatches(), "reattaching the library preserves the category, selected file and both checks");
+    }
+
     internal static async Task Run()
     {
         ExplorerMenuVerification.Run();
         await VerifyLaunchAsync();
+        await VerifyPlayerLaunchesAsync();
         string root = Directory.CreateTempSubdirectory("rmm-folder-").FullName;
         try
         {
@@ -180,7 +254,18 @@ internal static class FolderWorkflowVerification
                 var item = db.GetItems(category.Id).Single();
                 Check(main.Viewing!.Current!.Item.Path == archive && main.Viewing.FolderScope.IsVisible &&
                     db.GetHistory(item.Id).Count == 0 && !main.RequestFolder(folder), "live CBZ, scope, pending and busy state");
-                await main.Viewing.RequestCloseAsync();
+                var playing = main.Viewing;
+                Check(playing.Owner is null && main.LibraryPane.IsEnabled && main.LibraryBrowser.Search.IsEnabled,
+                    "the manager can browse while the player owns the session");
+                main.LibraryBrowser.Search.Text = "no match";
+                Check(browser.VisibleItems.Count == 0 && playing.Current!.Item.Id == item.Id,
+                    "filtering the library leaves the playing item alone");
+                main.LibraryBrowser.Search.Clear();
+                main.Hide();
+                Check(playing.IsVisible && !main.IsVisible && db.GetHistory(item.Id).Count == 0,
+                    "hiding the manager does not interrupt playback or commit a visit");
+                main.Show();
+                await playing.RequestCloseAsync();
                 await Until(() => main.Viewing is null && main.IsEnabled, "return from viewing");
                 Check(db.GetHistory(item.Id).Count == 1 && browser.SelectedCategory?.Id == category.Id,
                     "leaving commits exactly one history entry in the registered category");
@@ -225,6 +310,7 @@ internal static class FolderWorkflowVerification
                 await Until(() => main.LibraryPane.IsVisible, "return from duplicate source management");
                 Check(main.RandomStart.IsEnabled && main.RandomCategories.SelectedItems.Count == 1 &&
                     main.SelectionSummary.Text == category.Name, "restored summary shows checked names after leaving management");
+                await VerifyReattachmentAsync(main, editor, browser, category);
                 Check(File.ReadAllBytes(archive).SequenceEqual(original), "source media unchanged");
             }
             finally

@@ -288,6 +288,23 @@ public sealed class ScanCoordinator
                 ? verification.Generation : null;
     }
 
+    // A viewing window can observe a disconnect while scans are suspended. Retire only the
+    // confirmation that covered that observation, including for the next window on this root.
+    internal void InvalidateViewingConfirmation(StorageBinding binding, long confirmedGeneration)
+    {
+        lock (gate)
+        {
+            if (!binding.RequiresConfirmation || ConfirmedDeletionGeneration(binding) != confirmedGeneration) return;
+            bindings[binding.RootKey].Invalidate();
+            foreach (var state in sources.Values)
+            {
+                if (WindowsPath.Normalize(state.Source.RootPath).RootKey != binding.RootKey) continue;
+                state.Access = SourceAccessState.Unconfirmed;
+                NotifyAccessChanged(state.Source.Id, state.Access);
+            }
+        }
+    }
+
     // T18A-5 supplies the user confirmation UI. This API never accepts a changed target.
     public async Task ConfirmBindingAsync(Guid sourceId)
     {
@@ -320,6 +337,17 @@ public sealed class ScanCoordinator
                     state.Access = verification.Access == BindingAccess.Available
                         ? SourceAccessState.Available : SourceAccessState.Unconfirmed;
                     NotifyAccessChanged(state.Source.Id, state.Access);
+                    // Confirmation covers the root, but only this source was checked.
+                    if (state.Access == SourceAccessState.Available)
+                    {
+                        foreach (var sibling in sources.Values)
+                        {
+                            if (sibling.Access != SourceAccessState.Unconfirmed
+                                || WindowsPath.Normalize(sibling.Source.RootPath).RootKey != updated.RootKey) continue;
+                            sibling.Access = SourceAccessState.Unknown;
+                            NotifyAccessChanged(sibling.Source.Id, sibling.Access);
+                        }
+                    }
                     Reload();
                 }
             });

@@ -53,7 +53,7 @@ internal static class T17LibraryBrowserVerification
                 File.WriteAllBytes(path, [1, 2, 3]);
                 var file = new FileInfo(path);
                 var item = new MediaItem(Guid.NewGuid(), category.Id, category.MediaType,
-                    file.FullName, file.FullName.ToUpperInvariant(), file.Length, file.LastWriteTimeUtc.Ticks,
+                    file.FullName, file.FullName.ToUpperInvariant(), file.Length, new DateTimeOffset(file.LastWriteTimeUtc).ToUnixTimeMilliseconds(),
                     favorite);
                 database.ApplyObservedItems([item], []);
                 if (favorite) database.SetFavorite(item.Id, true);
@@ -159,9 +159,10 @@ internal static class T17LibraryBrowserVerification
             static void Invoke(MenuItem item) => item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             var favorite = ActionItem("ContextFavorite");
             var excluded = ActionItem("ContextExcluded");
+            var period = ActionItem("ContextPeriod");
             var folder = ActionItem("ContextFolder");
             Check(OpenMenu(Container(staleVideo.Id)) && viewModel.SelectedItem?.Item.Id == staleVideo.Id &&
-                favorite.Visibility == Visibility.Collapsed && folder.Visibility == Visibility.Collapsed,
+                favorite.Visibility == Visibility.Collapsed && folder.Visibility == Visibility.Collapsed && period.Visibility == Visibility.Collapsed,
                 "Library right-click targets the clicked row, without main-only actions in the modal picker");
             Check(!OpenMenu(fileList), "Library right-click on empty space does not reuse a previous selection");
             requestedItemId = null;
@@ -189,11 +190,35 @@ internal static class T17LibraryBrowserVerification
             Check(viewModel.SelectedItem?.Item is { IsFavorite: true, IsRandomExcluded: true } &&
                 database.GetItems(videoCategory.Id).Single(x => x.Id == video.Id).IsRandomExcluded,
                 "Library persists random exclusion and retains selection and favorite");
-            Check(OpenMenu(fileList, keyboard: true) && Equals(excluded.Header, "랜덤에 포함"),
+            Check(OpenMenu(fileList, keyboard: true) && Equals(excluded.Header, "영구 랜덤 제외 해제"),
                 "Library keyboard menu targets selection and reflects its new flag");
             Invoke(excluded);
             await viewModel.WaitForPendingReadsAsync();
             Check(viewModel.SelectedItem?.Item.IsRandomExcluded == false, "Library restores random inclusion");
+            int history = database.GetHistory(video.Id).Count;
+            Check(OpenMenu(fileList, keyboard: true) && Equals(period.Header, "7일간 랜덤 제외") && period.IsEnabled,
+                "Library file menu uses the saved duration");
+            Invoke(period);
+            await viewModel.WaitForPendingReadsAsync();
+            Check(viewModel.SelectedItem is { TemporarilyExcluded: true, Item.IsRandomExcluded: false } &&
+                database.GetHistory(video.Id).Count == history && OpenMenu(fileList, keyboard: true) &&
+                period.Header.ToString()!.StartsWith("기간 제외 해제"), "Library timed exclusion is separate from history and permanent exclusion");
+            Invoke(period);
+            await viewModel.WaitForPendingReadsAsync();
+            Check(viewModel.SelectedItem is { TemporarilyExcluded: false } && database.GetTemporaryExclusion(video.Id, 0) is null,
+                "Library menu releases a timed exclusion without losing selection");
+
+            // Simulate a period set seven days ago. The row is filtered out at first,
+            // so an expiry timer looking only at visible rows would never restore it.
+            long start = DateTimeOffset.UtcNow.AddDays(-7).AddSeconds(3).ToUnixTimeMilliseconds();
+            database.SetTemporaryExclusion(video.Id, true, start);
+            await viewModel.RefreshAsync();
+            viewModel.SelectedExcludedFilter = viewModel.ExcludedFilters.Single(f => f.Value == false);
+            Check(viewModel.VisibleItems.All(row => row.Item.Id != video.Id), "active period hides a row in the included filter");
+            await Wait(() => viewModel.VisibleItems.Any(row => row.Item.Id == video.Id), "expiry refresh should restore a hidden row");
+            Check(!viewModel.VisibleItems.Single(row => row.Item.Id == video.Id).TemporarilyExcluded,
+                "automatic expiry refresh updates the current filter without a manual reload");
+            viewModel.ResetFilters();
 
             viewModel.SearchText = "한글";
             viewModel.SelectedHistoryFilter = viewModel.HistoryFilters.Single(f => f.Value == true);

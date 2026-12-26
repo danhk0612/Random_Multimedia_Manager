@@ -5,7 +5,8 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 $sha = (git rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Git SHA unavailable.' }
 if ((dotnet --version).Trim() -ne '10.0.401') { throw 'SDK 10.0.401 required.' }
-$project = 'src/RandomMultimediaManager.App/RandomMultimediaManager.App.csproj'
+# Publishing Player also publishes its App WinExe project reference into the same runtime folder.
+$project = 'src/RandomMultimediaManager.Player/RandomMultimediaManager.Player.csproj'
 $publishProperties = @('-r', 'win-x64', '--self-contained', 'true', '-p:RuntimeFrameworkVersion=10.0.12', '-p:PublishSingleFile=false', '-p:PublishTrimmed=false', '-p:PublishReadyToRun=false', '-p:ContinuousIntegrationBuild=true', "-p:SourceRevisionId=$sha")
 $restoreProperties = @('-r', 'win-x64', '-p:SelfContained=true', '-p:RuntimeFrameworkVersion=10.0.12', '--use-lock-file')
 if (-not $BootstrapLock) { $restoreProperties += '--locked-mode' }
@@ -18,7 +19,12 @@ $package = Join-Path $out 'RandomMultimediaManager-win-x64'
 New-Item -ItemType Directory -Path $package -Force | Out-Null
 dotnet publish $project -c Release --no-restore @publishProperties -o $package
 if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
-foreach ($required in @('RandomMultimediaManager.App.exe', 'RandomMultimediaManager.App.dll', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'PresentationFramework.dll', 'libSkiaSharp.dll', 'e_sqlite3.dll', 'libvlc/win-x64/libvlc.dll', 'libvlc/win-x64/libvlccore.dll')) {
+foreach ($entry in 'RandomMultimediaManager.App', 'RandomMultimediaManager.Player') {
+    foreach ($suffix in 'exe', 'dll', 'deps.json', 'runtimeconfig.json') {
+        if (-not (Test-Path "$package/$entry.$suffix" -PathType Leaf)) { throw "Missing required payload: $entry.$suffix" }
+    }
+}
+foreach ($required in @('coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'PresentationFramework.dll', 'libSkiaSharp.dll', 'e_sqlite3.dll', 'libvlc/win-x64/libvlc.dll', 'libvlc/win-x64/libvlccore.dll')) {
     if (-not (Test-Path (Join-Path $package $required))) { throw "Missing required payload: $required" }
 }
 if (@(Get-ChildItem "$package/libvlc/win-x64/plugins" -Recurse -Filter '*.dll').Count -eq 0) { throw 'VLC plugins missing.' }
@@ -27,11 +33,11 @@ Copy-Item packaging/USER_GUIDE.md "$package/USER_GUIDE.md"
 Copy-Item packaging/THIRD_PARTY_NOTICES.md "$package/THIRD_PARTY_NOTICES.md"
 Copy-Item packaging/licenses "$package/licenses" -Recurse
 # Keep whole-archive SHA512 separate from NuGet's signature-aware content hash.
-./scripts/Verify-NuGetHashes.ps1 -AssetsPath 'src/RandomMultimediaManager.App/obj/project.assets.json' -OutputPath "$out/package-hashes.json"
+./scripts/Verify-NuGetHashes.ps1 -AssetsPath 'src/RandomMultimediaManager.Player/obj/project.assets.json' -OutputPath "$out/package-hashes.json"
 $packageHashes = Get-Content "$out/package-hashes.json" -Raw | ConvertFrom-Json -AsHashtable
 $hashByPackage = @{}
 foreach ($row in $packageHashes) { $hashByPackage[$row.package.ToLowerInvariant()] = $row }
-$assets = Get-Content 'src/RandomMultimediaManager.App/obj/project.assets.json' -Raw | ConvertFrom-Json -AsHashtable
+$assets = Get-Content 'src/RandomMultimediaManager.Player/obj/project.assets.json' -Raw | ConvertFrom-Json -AsHashtable
 $licenses = Join-Path $package 'dependency-notices'
 New-Item -ItemType Directory $licenses | Out-Null
 $dependencies = foreach ($key in ($assets.libraries.Keys | Sort-Object)) {
@@ -75,6 +81,7 @@ foreach ($id in @('microsoft.netcore.app.runtime.win-x64', 'microsoft.windowsdes
 }
 $dependencies | ConvertTo-Json -Depth 10 | Set-Content "$package/dependencies.json" -Encoding utf8NoBOM
 Copy-Item 'src/RandomMultimediaManager.App/packages.lock.json' "$package/packages.lock.json"
+Copy-Item 'src/RandomMultimediaManager.Player/packages.lock.json' "$package/Player.packages.lock.json"
 [ordered]@{ commit = $sha; sdk = '10.0.401'; runtime = '10.0.12'; rid = 'win-x64'; selfContained = $true; singleFile = $false; publicReleaseApproved = $false } | ConvertTo-Json | Set-Content "$package/build-info.json" -Encoding utf8NoBOM
 $manifest = @(Get-ChildItem $package -Recurse -File | Sort-Object FullName | ForEach-Object {
     [ordered]@{ path = [IO.Path]::GetRelativePath($package, $_.FullName).Replace('\','/'); bytes = $_.Length; sha256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }

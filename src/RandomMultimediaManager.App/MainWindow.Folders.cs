@@ -36,7 +36,16 @@ public partial class MainWindow
     private void UpdateLibraryCommands()
     {
         bool available = LibraryPane.Visibility == Visibility.Visible && !enteringViewing && folderTask.IsCompleted;
-        LibraryPane.IsEnabled = Manage.IsEnabled = AddFolder.IsEnabled = ViewingSettings.IsEnabled = available;
+        LibraryPane.IsEnabled = available;
+        FileChoice.IsEnabled = folderTask.IsCompleted;
+        LibraryBrowser.SetPlayerOpen(Viewing is not null);
+        RandomStart.IsEnabled = Viewing is null && RandomCategories.SelectedItems.Count > 0;
+        Manage.IsEnabled = AddFolder.IsEnabled = available && Viewing is null;
+        ViewingSettings.IsEnabled = available;
+        ViewingSettings.Content = Viewing is null ? "감상 설정" : "감상 창 보기";
+        PlayerNotice.Visibility = Viewing is null ? Visibility.Collapsed : Visibility.Visible;
+        CategoryEditor.IsEnabled = !exitRequested && !Scans.IsClosing && !enteringViewing && Viewing is null;
+        ManagedRandom.Visibility = Viewing is null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateCategoryActions()
@@ -125,25 +134,29 @@ public partial class MainWindow
 
     private void AddFolder_Click(object sender, RoutedEventArgs e) => BeginFolderSetup(null);
 
-    private void BeginFolderSetup(WindowsPath? folder, bool play = true)
+    private void BeginFolderSetup(WindowsPath? folder, bool play = true,
+        MediaType? preferredType = null, LaunchRequest? file = null)
     {
-        if (Blocked || enteringViewing || LibraryPane.Visibility != Visibility.Visible) return;
+        if (Blocked || enteringViewing || Viewing is not null || LibraryPane.Visibility != Visibility.Visible) return;
         if (folder is null && !CanStartFolder)
         {
             ShowLifecycleError("진행 중인 작업이 끝난 뒤 폴더를 추가하세요.");
             return;
         }
+        pendingFile = file;
         playAfterScan = folder is not null && play;
         registeredSource = null;
         LibraryPane.Visibility = Visibility.Collapsed;
         UpdateLibraryCommands();
         FolderSetup.Visibility = Visibility.Visible;
-        FolderSetup.Begin(((CategoryEditorViewModel)CategoryEditor.DataContext).Categories, folder, playAfterScan);
+        FolderSetup.Begin(((CategoryEditorViewModel)CategoryEditor.DataContext).Categories, folder, playAfterScan, preferredType,
+            file is null ? null : $"‘{Path.GetFileName(file.Target!.Path)}’ · {FileActionLabel(file.Action)}");
     }
 
     private void FinishFolderSetup(bool edit)
     {
         if (Blocked || setupCancellation is not null) return;
+        pendingFile = null;
         FolderSetup.Visibility = Visibility.Collapsed;
         LibraryPane.Visibility = Visibility.Visible;
         UpdateLibraryCommands();
@@ -158,7 +171,7 @@ public partial class MainWindow
         else LibraryBrowser.AddFirstFolder.Focus();
     }
 
-    // Track all reads/writes through shutdown. The modal session has its own exit/retry boundary.
+    // Track all reads/writes through shutdown. The player has its own exit/retry boundary.
     private async void RunFolderTask(Func<Task> action)
     {
         if (Blocked || !folderTask.IsCompleted) return;
@@ -171,6 +184,7 @@ public partial class MainWindow
         {
             FolderWait.Visibility = Visibility.Collapsed;
             UpdateLibraryCommands();
+            if (FileChoice.IsVisible && !Blocked) FileCategories.Focus();
         }
 
         async Task RunAsync()
@@ -187,7 +201,7 @@ public partial class MainWindow
                 if (exitRequested || Scans.IsClosing) return;
                 if (FolderSetup.Visibility == Visibility.Visible)
                     FolderSetup.ShowResult((registeredSource is null ? "" : "등록된 폴더입니다. ") + ex.Message, registeredSource is not null);
-                else ShowLifecycleError("폴더를 열지 못했습니다. " + ex.Message);
+                else ReportLaunchError("요청을 처리하지 못했습니다. " + ex.Message);
             }
         }
     }
@@ -203,6 +217,9 @@ public partial class MainWindow
             if (registeredSource is null)
             {
                 var draft = FolderSetup.ReadDraft();
+                if (pendingFile?.Target is { } target && (draft.Type != FileType(target) ||
+                    draft.Folder.PathKey != WindowsPath.Normalize(Path.GetDirectoryName(target.Path)!).PathKey))
+                    throw new InvalidOperationException("선택한 파일의 폴더와 종류를 확인하세요.");
                 FolderSetup.ShowBusy("폴더를 확인하고 있습니다.");
                 bool exists = await Task.Run(() => Directory.Exists(draft.Folder.Path));
                 if (Blocked || token.IsCancellationRequested)
@@ -251,7 +268,13 @@ public partial class MainWindow
             setupCancellation = null;
             FolderSetup.ShowResult($"스캔 완료 · 파일 {result.PresentCount}개", true, true);
             if (Blocked) return;
+            var file = pendingFile;
             FinishFolderSetup(false);
+            if (file is not null)
+            {
+                if (CanFinishFolderRequest()) await UseFileAsync(file, source.CategoryId);
+                return;
+            }
             ShowLifecycleError($"‘{((LibraryBrowserViewModel)LibraryBrowser.DataContext).SelectedCategory?.Name}’에서 파일 {result.PresentCount}개를 찾았습니다.");
             if (playAfterScan && CanFinishFolderRequest())
                 StartFolderViewing(WindowsPath.Normalize(source.RootPath), [source.CategoryId]);
@@ -265,35 +288,41 @@ public partial class MainWindow
             RequestFolder(WindowsPath.Normalize(path));
     }
 
-    internal bool RequestFolder(WindowsPath folder, Guid? categoryId = null)
+    internal bool RequestFolder(WindowsPath folder, Guid? categoryId = null, bool direct = false,
+        MediaType? preferredType = null)
     {
         if (!CanStartFolder) return false;
-        if (!IsVisible || WindowState == WindowState.Minimized) Lifecycle?.Restore();
+        if (!direct && (!IsVisible || WindowState == WindowState.Minimized)) Lifecycle?.Restore();
         RunFolderTask(async () =>
         {
             var matches = await Task.Run(() => database.GetFolderCategories(folder));
-            if (!CanFinishFolderRequest()) return;
-            if (matches.Count == 0) { BeginFolderSetup(folder); return; }
+            if (!CanFinishFolderRequest(direct)) return;
+            if (matches.Count == 0)
+            {
+                if (direct) ShowManager();
+                BeginFolderSetup(folder, preferredType: preferredType);
+                return;
+            }
             var ids = matches.Where(c => categoryId is null || c.Id == categoryId).Select(c => c.Id).ToArray();
             if (ids.Length == 0)
             {
                 ShowLifecycleError("현재 분류에서 이 폴더를 사용할 수 없습니다. 분류 관리에서 소스 폴더와 활성 상태를 확인하세요.");
                 return;
             }
-            StartFolderViewing(folder, ids);
+            StartFolderViewing(folder, ids, direct);
         });
         return true;
     }
 
-    private bool CanFinishFolderRequest()
+    private bool CanFinishFolderRequest(bool direct = false)
     {
-        if (!Blocked && LibraryPane.IsVisible && WindowState != WindowState.Minimized) return true;
+        if (!Blocked && (direct || (LibraryPane.IsVisible && WindowState != WindowState.Minimized))) return true;
         if (!exitRequested && !Scans.IsClosing) ShowLifecycleError("폴더 요청이 취소되었습니다. 다시 시도하세요.");
         return false;
     }
 
-    private async void StartFolderViewing(WindowsPath folder, Guid[] ids)
-        => await StartViewingAsync(null, ids, folder);
+    private async void StartFolderViewing(WindowsPath folder, Guid[] ids, bool direct = false)
+        => await StartViewingAsync(null, ids, folder, direct);
 
     private void ShowTools(object sender, RoutedEventArgs e)
     {
@@ -316,9 +345,9 @@ public partial class MainWindow
             bool installed = state == ExplorerMenu.State.Installed;
             bool repair = state == ExplorerMenu.State.NeedsRepair;
             string message = installed
-                ? "현재 계정에 등록된 ‘이 폴더에서 랜덤 감상’ 메뉴를 제거할까요?"
-                : repair ? "이전 경로 또는 일부 설정이 남아 있습니다. 현재 앱으로 다시 연결할까요?\n\n예 — 다시 연결\n아니요 — 메뉴 제거\n취소 — 유지"
-                : "현재 계정의 탐색기 폴더와 폴더 안 빈 공간에 ‘이 폴더에서 랜덤 감상’을 추가할까요?\n\n앱을 옮기기 전에 이 메뉴에서 해제하세요. Windows 11에서는 ‘더 많은 옵션 표시’에 나타날 수 있습니다.";
+                ? "현재 계정의 폴더와 미디어 파일 우클릭 메뉴에서 Random Multimedia Manager를 제거할까요?"
+                : repair ? "이전 경로 또는 일부 설정이 남아 있습니다. 폴더와 미디어 파일 메뉴를 현재 앱으로 다시 연결할까요?\n\n예 — 다시 연결\n아니요 — 메뉴 제거\n취소 — 유지"
+                : "현재 계정의 탐색기 우클릭 메뉴에 다음 명령을 추가할까요?\n\n폴더와 빈 공간  ·  랜덤 감상, 폴더 추가\n만화 압축 파일과 영상  ·  감상, 폴더 랜덤 감상, 목록에서 보기, 폴더 추가, 즐겨찾기, 기간·영구 제외\n\n앱을 옮기기 전에 이 메뉴에서 해제하세요. Windows 11에서는 ‘더 많은 옵션 표시’에 나타날 수 있습니다.";
             var answer = MessageBox.Show(this, message, "탐색기 우클릭 메뉴",
                 repair ? MessageBoxButton.YesNoCancel : MessageBoxButton.YesNo, MessageBoxImage.Question,
                 repair ? MessageBoxResult.Cancel : MessageBoxResult.No);

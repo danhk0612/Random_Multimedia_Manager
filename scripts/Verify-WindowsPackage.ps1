@@ -21,6 +21,31 @@ foreach ($file in (Get-ChildItem packaging/licenses -Recurse -File)) {
     if ((Get-FileHash $file.FullName).Hash -ne (Get-FileHash "$package/licenses/$relative").Hash) { throw "Upstream license byte mismatch: $relative" }
 }
 Write-Output 'PASS app LICENSE and upstream notices exact bytes in extracted ZIP'
+# Check both entry points without starting a second UI or touching a user profile.
+foreach ($name in 'RandomMultimediaManager.App', 'RandomMultimediaManager.Player') {
+    $apphost = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$package/$name.exe"))
+    if (-not $apphost.Contains("$name.dll`0") -or [Reflection.AssemblyName]::GetAssemblyName("$package/$name.dll").Name -cne $name) {
+        throw "Wrong apphost or entry assembly: $name"
+    }
+    $options = (Get-Content "$package/$name.runtimeconfig.json" -Raw | ConvertFrom-Json).runtimeOptions
+    $deps = Get-Content "$package/$name.deps.json" -Raw | ConvertFrom-Json -AsHashtable
+    $target = $deps.targets[$deps.runtimeTarget.name]
+    $key = $target.Keys | Where-Object { $_ -like "$name/*" }
+    if ($options.tfm -ne 'net10.0' -or $deps.runtimeTarget.name -ne '.NETCoreApp,Version=v10.0/win-x64' -or
+        -not $key -or -not $target[$key].runtime.Contains("$name.dll")) {
+        throw "Missing win-x64 entry point in dependency graph: $name"
+    }
+    if ($name -eq 'RandomMultimediaManager.Player' -and -not $target[$key].dependencies['RandomMultimediaManager.App']) {
+        throw 'Player must reference the shared App assembly.'
+    }
+    foreach ($framework in 'Microsoft.NETCore.App', 'Microsoft.WindowsDesktop.App') {
+        if (-not ($options.includedFrameworks | Where-Object { $_.name -eq $framework -and $_.version -eq '10.0.12' }) -or
+            -not $target.Contains("runtimepack.$framework.Runtime.win-x64/10.0.12")) {
+            throw "Missing self-contained runtime for $name - $framework"
+        }
+    }
+}
+Write-Output 'PASS App and Player hosts, entry assemblies and shared win-x64 runtime configuration'
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 function Observe-Native($process, $root) {
     try {

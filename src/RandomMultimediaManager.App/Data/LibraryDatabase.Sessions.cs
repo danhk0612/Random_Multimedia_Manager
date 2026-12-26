@@ -51,6 +51,30 @@ public sealed partial class LibraryDatabase
     public IReadOnlyList<Category> GetFolderCategories(WindowsPath folder) =>
         ReadSession(() => ReadFolderScope(GetCategories(), WindowsPath.Normalize(folder.Path)).Categories);
 
+    // One result per active category. Prefer the most specific covering source for a
+    // user-requested scan. A file missing from the index must never select a different item.
+    internal sealed record FileMatch(Category Category, CategorySource Source, MediaItem? Item,
+        int ExclusionDays, long? ExcludedUntilUtc);
+
+    internal IReadOnlyList<FileMatch> GetFileMatches(WindowsPath file, MediaType kind) => ReadSession<IReadOnlyList<FileMatch>>(() =>
+    {
+        var matches = new List<FileMatch>();
+        var days = GetSettings().HistoryExclusionDays;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var items = Read("SELECT * FROM MediaItem WHERE PathKey=$key AND IsMissing=0;", ReadItem,
+            ("$key", file.PathKey)).ToDictionary(item => item.CategoryId);
+        foreach (var category in GetCategories().Where(c => c.IsEnabled && c.MediaType == kind))
+        {
+            var source = GetSources(category.Id)
+                .Where(s => s.IsEnabled && CandidatePolicy.Includes(s, file.PathKey))
+                .MaxBy(s => s.RootPathKey.Length);
+            if (source is null) continue;
+            var item = items.GetValueOrDefault(category.Id);
+            matches.Add(new(category, source, item, days, item is null ? null : GetTemporaryExclusion(item.Id, now)));
+        }
+        return matches;
+    });
+
     // Keep neighbor selection and any random fallback in one snapshot, released before media preparation.
     private T ReadSession<T>(Func<T> read)
     {
@@ -111,9 +135,12 @@ public sealed partial class LibraryDatabase
         else (categories, sources) = ReadFolderScope(categories, folder);
         IReadOnlyList<MediaItem> items;
         Dictionary<Guid, long> history;
+        Dictionary<Guid, long> excludedUntil = [];
         if (folder is null && categories.Count == all.Count)
         {
             items = categories.SelectMany(c => GetItems(c.Id)).ToArray();
+            excludedUntil = Read("SELECT MediaItemId,ExpiresAtUtc FROM TemporaryExclusion;",
+                r => (Id: Guid.Parse(r.GetString(0)), Until: r.GetInt64(1))).ToDictionary(r => r.Id, r => r.Until);
             history = Read("SELECT MediaItemId,MAX(ViewedAtUtc) FROM ViewHistory GROUP BY MediaItemId;",
                 r => (Id: Guid.Parse(r.GetString(0)), Time: r.GetInt64(1)))
                 .ToDictionary(x => x.Id, x => x.Time);
@@ -121,10 +148,24 @@ public sealed partial class LibraryDatabase
         else
         {
             var scoped = new List<MediaItem>();
+            bool hasPeriods = Scalar(null, "SELECT 1 FROM TemporaryExclusion LIMIT 1;") is not null;
             history = [];
             foreach (var category in categories)
             {
                 var rows = folder is null ? GetLibraryItems(category.Id) : ReadFolderItems(category.Id, folder);
+                if (hasPeriods)
+                {
+                    // Use the same indexed directory bounds as ReadFolderItems. A narrow
+                    // request must not materialize periods from another folder or category.
+                    string? root = folder?.PathKey.TrimEnd('\\');
+                    var periods = Read("""
+                        SELECT e.MediaItemId,e.ExpiresAtUtc FROM MediaItem m
+                        JOIN TemporaryExclusion e ON e.MediaItemId=m.Id
+                        WHERE m.CategoryId=$id AND m.PathKey >= $start AND m.PathKey < $end;
+                        """, r => (Id: Guid.Parse(r.GetString(0)), Until: r.GetInt64(1)), ("$id", Id(category.Id)),
+                        ("$start", root is null ? "" : root + "\\"), ("$end", root is null ? "\uffff" : root + "]"));
+                    foreach (var period in periods) excludedUntil.Add(period.Id, period.Until);
+                }
                 foreach (var (item, viewedAt) in rows)
                 {
                     scoped.Add(item);
@@ -133,6 +174,6 @@ public sealed partial class LibraryDatabase
             }
             items = scoped;
         }
-        return new(categories, sources, items, history);
+        return new(categories, sources, items, history) { ExcludedUntil = excludedUntil };
     }
 }

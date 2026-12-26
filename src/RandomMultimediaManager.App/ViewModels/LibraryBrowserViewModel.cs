@@ -19,7 +19,10 @@ public sealed record LibraryFileRow(MediaItem Item, string CategoryName, long? L
     public string TypeLabel => Item.MediaType == MediaType.Comic ? "만화" : "영상";
     public string AvailabilityLabel => Item.IsMissing ? "누락" : "등록됨";
     public string FavoriteLabel => Item.IsFavorite ? "즐겨찾기" : "일반";
-    public string ExclusionLabel => Item.IsRandomExcluded ? "랜덤 제외" : "랜덤 포함";
+    public long? ExcludedUntilUtc { get; init; }
+    public bool TemporarilyExcluded => ExcludedUntilUtc > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    public string ExclusionLabel => Item.IsRandomExcluded ? "랜덤 제외" : TemporarilyExcluded ? "기간 제외" : "랜덤 포함";
+    internal bool IsExcludedAt(long nowUtc) => Item.IsRandomExcluded || ExcludedUntilUtc > nowUtc;
     public string SizeLabel => FormatSize(Item.FileSize);
     public string LastWriteLabel => FormatLocalTime(Item.LastWriteTimeUtc);
     public string LastViewedLabel => LastViewedAtUtc is { } value
@@ -38,7 +41,7 @@ public sealed record LibraryFileRow(MediaItem Item, string CategoryName, long? L
 
     private static string FormatLocalTime(long fileTimeUtc)
     {
-        try { return new DateTime(fileTimeUtc, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.CurrentCulture); }
+        try { return DateTimeOffset.FromUnixTimeMilliseconds(fileTimeUtc).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.CurrentCulture); }
         catch (ArgumentOutOfRangeException) { return "알 수 없음"; }
     }
 }
@@ -74,7 +77,7 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
 
     private readonly LibraryDatabase database;
     private readonly FileRows visibleRows = [];
-    private readonly List<LibraryFileRow> categoryItems = [];
+    private List<LibraryFileRow> categoryItems = [];
     private readonly object readGate = new();
     private readonly HashSet<Task> pendingReads = [];
     private Category? selectedCategory;
@@ -87,6 +90,7 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
     private LibraryBooleanFilter selectedHistoryFilter = historyFilters[0];
     private string statusMessage = "분류를 선택하세요.";
     private int loadVersion;
+    private int publishedLoadVersion;
     private volatile bool exitRequested;
 
     public LibraryBrowserViewModel(LibraryDatabase database) => this.database = database;
@@ -100,6 +104,8 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
 
     internal LibrarySort SortColumn { get; private set; } = LibrarySort.Name;
     internal bool SortDescending { get; private set; }
+    internal int ExclusionDays { get; private set; }
+    internal long? NextExclusionExpiryUtc { get; private set; }
 
     internal void SortBy(LibrarySort column)
     {
@@ -109,29 +115,53 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(SortColumn));
         OnPropertyChanged(nameof(SortDescending));
         if (categoryItems.Count < 2) return;
-        categoryItems.Sort(CompareRows);
-        ApplyFilters();
+        long nowUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        SortRows(categoryItems, SortColumn, SortDescending, nowUtc);
+        ApplyFilters(asOf: nowUtc);
     }
 
-    private int CompareRows(LibraryFileRow left, LibraryFileRow right)
+    // Use one instant for the entire sort so expiration cannot change the comparison mid-sort.
+    private static void SortRows(List<LibraryFileRow> rows, LibrarySort column, bool descending, long nowUtc)
+    {
+        if (rows.Count < 2) return;
+        int Compare(LibraryFileRow a, LibraryFileRow b) => CompareRows(a, b, column, descending, nowUtc);
+
+        // Scans often yield a single directory in name order. Verify actual order including path ties.
+        bool reverse = Compare(rows[0], rows[^1]) > 0;
+        for (int i = 1; i < rows.Count; i++)
+        {
+            int order = Compare(rows[i - 1], rows[i]);
+            if (reverse ? order >= 0 : order <= 0) continue;
+            // In a mixed tree, extract each file name once instead of re-reading paths for every comparison.
+            var keys = rows.Select(row => (Row: row, row.FileName)).ToArray();
+            Array.Sort(keys, (a, b) => CompareRows(a.Row, b.Row, column, descending, nowUtc, a.FileName, b.FileName));
+            for (int j = 0; j < keys.Length; j++) rows[j] = keys[j].Row;
+            return;
+        }
+        if (reverse) rows.Reverse();
+    }
+
+    private static int CompareRows(LibraryFileRow left, LibraryFileRow right, LibrarySort column, bool descending,
+        long nowUtc, string? leftName = null, string? rightName = null)
     {
         // A file with no history always follows the dated entries, even in oldest-first order.
-        if (SortColumn == LibrarySort.Recent && left.LastViewedAtUtc.HasValue != right.LastViewedAtUtc.HasValue)
+        if (column == LibrarySort.Recent && left.LastViewedAtUtc.HasValue != right.LastViewedAtUtc.HasValue)
             return left.LastViewedAtUtc.HasValue ? -1 : 1;
 
-        int result = SortColumn switch
+        int result = column switch
         {
             LibrarySort.Favorite => left.Item.IsFavorite.CompareTo(right.Item.IsFavorite),
             LibrarySort.Recent => Nullable.Compare(left.LastViewedAtUtc, right.LastViewedAtUtc),
-            LibrarySort.Excluded => left.Item.IsRandomExcluded.CompareTo(right.Item.IsRandomExcluded),
+            LibrarySort.Excluded => left.IsExcludedAt(nowUtc).CompareTo(right.IsExcludedAt(nowUtc)),
             _ => 0
         };
-        if (result != 0) return SortDescending ? -result : result;
+        if (result != 0) return descending ? -result : result;
 
-        // Compare spans so sorting a large category does not allocate file names per comparison.
-        result = Path.GetFileName(left.Item.Path.AsSpan()).CompareTo(
-            Path.GetFileName(right.Item.Path.AsSpan()), StringComparison.OrdinalIgnoreCase);
-        if (result != 0) return SortColumn == LibrarySort.Name && SortDescending ? -result : result;
+        result = leftName is not null
+            ? StringComparer.OrdinalIgnoreCase.Compare(leftName, rightName)
+            : Path.GetFileName(left.Item.Path.AsSpan()).CompareTo(
+                Path.GetFileName(right.Item.Path.AsSpan()), StringComparison.OrdinalIgnoreCase);
+        if (result != 0) return column == LibrarySort.Name && descending ? -result : result;
         return StringComparer.OrdinalIgnoreCase.Compare(left.Item.Path, right.Item.Path);
     }
 
@@ -142,6 +172,8 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
         {
             if (selectedCategory?.Id == value?.Id) return;
             selectedCategory = value;
+            ExclusionDays = 0;
+            NextExclusionExpiryUtc = null;
             categoryItems.Clear();
             VisibleItems.Clear();
             SelectedItem = null;
@@ -241,6 +273,7 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
         int requestVersion = Interlocked.Increment(ref loadVersion);
         if (category is null)
         {
+            NextExclusionExpiryUtc = null;
             categoryItems.Clear();
             VisibleItems.Clear();
             SelectedItem = null;
@@ -251,16 +284,34 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
         StatusMessage = "파일 목록을 불러오는 중입니다.";
         try
         {
-            var items = await Task.Run(() => database.GetLibraryItems(category.Id));
-            if (exitRequested || requestVersion != loadVersion) return;
-            categoryItems.Clear();
-            categoryItems.AddRange(items.Select(row => new LibraryFileRow(row.Item, category.Name, row.LastViewedAtUtc)));
-            categoryItems.Sort(CompareRows);
-            ApplyFilters(reloaded: true);
+            var column = SortColumn;
+            bool descending = SortDescending;
+            long nowUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            long? nextExpiry = null;
+            var (rows, days) = await Task.Run(() =>
+            {
+                var result = database.GetLibraryRows(category.Id, (item, viewedAt, until) =>
+                {
+                    // Include filtered-out items: an expiry may make a hidden item visible.
+                    if (until > nowUtc && (nextExpiry is null || until < nextExpiry)) nextExpiry = until;
+                    return new LibraryFileRow(item, category.Name, viewedAt) { ExcludedUntilUtc = until };
+                });
+                SortRows(result.Rows, column, descending, nowUtc);
+                return result;
+            });
+            if (exitRequested || requestVersion != loadVersion || category.Id != SelectedCategory?.Id) return;
+            if (column != SortColumn || descending != SortDescending) SortRows(rows, SortColumn, SortDescending, nowUtc);
+            categoryItems = rows;
+            publishedLoadVersion = requestVersion;
+            ExclusionDays = days;
+            NextExclusionExpiryUtc = nextExpiry;
+            ApplyFilters(reloaded: true, asOf: nowUtc);
         }
         catch (Exception ex)
         {
-            if (exitRequested || requestVersion != loadVersion) return;
+            if (exitRequested || requestVersion != loadVersion || category.Id != SelectedCategory?.Id) return;
+            ExclusionDays = 0;
+            NextExclusionExpiryUtc = null;
             categoryItems.Clear();
             VisibleItems.Clear();
             SelectedItem = null;
@@ -298,23 +349,59 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
 
     public void ReportMessage(string message) => StatusMessage = message;
 
+    private MediaItem CheckWritableItem(LibraryFileRow row)
+    {
+        var item = database.GetSessionItem(row.Item.Id);
+        if (item.IsMissing || item.Path != row.Item.Path || item.CategoryId != row.Item.CategoryId ||
+            database.GetDeletionIsolationSnapshot(includeCategories: true).IsCategoryBlocked(item.CategoryId))
+            throw new InvalidOperationException("파일 상태가 변경되었습니다. 목록을 새로고침하세요.");
+        return item;
+    }
+
+    internal async Task ToggleTemporaryAsync(LibraryFileRow row)
+    {
+        if (exitRequested || !row.CanOpen || !ReferenceEquals(SelectedItem, row)) return;
+        long nowUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        bool exclude = !(row.ExcludedUntilUtc > nowUtc);
+        if (exclude && ExclusionDays == 0)
+        {
+            StatusMessage = "감상 설정에서 최근 감상 제외 기간을 1일 이상으로 지정하세요.";
+            return;
+        }
+
+        var until = await Task.Run(() => database.SetTemporaryExclusion(CheckWritableItem(row).Id, exclude, nowUtc));
+        if (exitRequested || SelectedCategory?.Id != row.Item.CategoryId) return;
+        var refresh = RefreshAsync();
+        int version = loadVersion;
+        await refresh;
+        if (exitRequested || version != loadVersion || version != publishedLoadVersion ||
+            SelectedCategory?.Id != row.Item.CategoryId) return;
+
+        if (until is long expires)
+        {
+            var localTime = DateTimeOffset.FromUnixTimeMilliseconds(expires).ToLocalTime();
+            int days = TimeSpan.FromMilliseconds(expires - nowUtc).Days;
+            StatusMessage = $"{days}일간 랜덤 감상에서 제외했습니다. {localTime:yyyy-MM-dd HH:mm:ss}까지입니다.";
+        }
+        else StatusMessage = "기간 제외를 해제했습니다.";
+    }
+
     internal async Task ToggleFlagAsync(LibraryFileRow row, bool favorite)
     {
         if (exitRequested || !row.CanOpen || !ReferenceEquals(SelectedItem, row)) return;
         int version = loadVersion;
+        // A refresh may already have read the old flags and still be sorting in the background.
+        bool refreshing = version != publishedLoadVersion;
         var updated = await Task.Run(() =>
         {
-            var item = database.GetSessionItem(row.Item.Id);
-            if (item.IsMissing || item.Path != row.Item.Path || item.CategoryId != row.Item.CategoryId ||
-                database.GetDeletionIsolationSnapshot(includeCategories: true).IsCategoryBlocked(item.CategoryId))
-                throw new InvalidOperationException("파일 상태가 변경되었습니다. 목록을 새로고침하세요.");
+            var item = CheckWritableItem(row);
             if (favorite) database.SetFavorite(item.Id, !row.Item.IsFavorite);
             else database.SetRandomExcluded(item.Id, !row.Item.IsRandomExcluded);
             return row with { Item = database.GetSessionItem(item.Id) };
         });
 
         if (exitRequested || SelectedCategory?.Id != row.Item.CategoryId) return;
-        if (version != loadVersion)
+        if (refreshing || version != loadVersion || NextExclusionExpiryUtc <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
         {
             await RefreshAsync();
             return;
@@ -323,12 +410,13 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
         // Keep the pre-sorted category and the filtered projection in sync without rebuilding either.
         int index = categoryItems.IndexOf(row);
         if (index < 0) return;
-        PutSorted(categoryItems, index, updated);
+        long nowUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        PutSorted(categoryItems, index, updated, nowUtc);
         int visible = VisibleItems.IndexOf(row);
         bool selected = ReferenceEquals(SelectedItem, row);
-        if (MatchesFilters(updated))
+        if (MatchesFilters(updated, nowUtc))
         {
-            PutSorted(VisibleItems, visible, updated);
+            PutSorted(VisibleItems, visible, updated, nowUtc);
             if (selected) SelectedItem = updated;
         }
         else if (visible >= 0)
@@ -339,11 +427,12 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
         StatusMessage = VisibleItems.Count == 0 ? NoMatches : string.Empty;
     }
 
-    private void PutSorted(IList<LibraryFileRow> rows, int index, LibraryFileRow updated)
+    private void PutSorted(IList<LibraryFileRow> rows, int index, LibraryFileRow updated, long nowUtc)
     {
+        int Compare(LibraryFileRow row) => CompareRows(row, updated, SortColumn, SortDescending, nowUtc);
         if (index >= 0)
         {
-            if (CompareRows(rows[index], updated) == 0)
+            if (Compare(rows[index]) == 0)
             {
                 rows[index] = updated;
                 return;
@@ -355,7 +444,7 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
         while (start < end)
         {
             int middle = start + (end - start) / 2;
-            if (CompareRows(rows[middle], updated) < 0) start = middle + 1;
+            if (Compare(rows[middle]) < 0) start = middle + 1;
             else end = middle;
         }
         rows.Insert(start, updated);
@@ -406,23 +495,24 @@ public sealed class LibraryBrowserViewModel : INotifyPropertyChanged
 
     private const string NoMatches = "검색 결과가 없습니다. 검색어나 필터를 바꾸거나 초기화하세요.";
 
-    private bool MatchesFilters(LibraryFileRow row)
+    private bool MatchesFilters(LibraryFileRow row, long nowUtc)
     {
         if (SelectedFavoriteFilter.Value is { } favorite && row.Item.IsFavorite != favorite) return false;
-        if (SelectedExcludedFilter.Value is { } excluded && row.Item.IsRandomExcluded != excluded) return false;
+        if (SelectedExcludedFilter.Value is { } excluded && row.IsExcludedAt(nowUtc) != excluded) return false;
         if (SelectedHistoryFilter.Value is { } viewed && row.LastViewedAtUtc.HasValue != viewed) return false;
         var term = SearchText.AsSpan().Trim();
         return term.IsEmpty || Path.GetFileName(row.Item.Path.AsSpan()).Contains(term, StringComparison.OrdinalIgnoreCase);
     }
 
-    private void ApplyFilters(bool reloaded = false)
+    private void ApplyFilters(bool reloaded = false, long? asOf = null)
     {
         OnPropertyChanged(nameof(HasFilters));
         Guid? preserveId = SelectedItem?.Item.Id;
         // A DB refresh creates new records. WPF may retain an equal old instance after Reset,
         // skipping SelectionChanged and leaving progress stale even if the position changed.
         if (reloaded && preserveId.HasValue) SelectedItem = null;
-        visibleRows.ReplaceAll(categoryItems.Where(MatchesFilters));
+        long nowUtc = asOf ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        visibleRows.ReplaceAll(HasFilters ? categoryItems.Where(row => MatchesFilters(row, nowUtc)) : categoryItems);
         SelectedItem = preserveId is { } id ? VisibleItems.FirstOrDefault(row => row.Item.Id == id) : null;
         StatusMessage = categoryItems.Count == 0
             ? (SelectedCategory is null ? "분류를 선택하세요." : "선택한 분류에 등록된 파일이 없습니다.")

@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="RandomMultimediaManager.Viewing.Tests" />
+    <InternalsVisibleTo Include="RandomMultimediaManager.Player" />
     <ProjectReference Include="../RandomMultimediaManager.Core/RandomMultimediaManager.Core.csproj" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="[10.0.8]" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="[2.1.13]" />
@@ -18,5 +19,6 @@
     <PackageReference Include="SkiaSharp" Version="[4.151.2]" />
     <EmbeddedResource Include="Data/SchemaV1.sql" LogicalName="SchemaV1.sql" />
     <EmbeddedResource Include="Data/SchemaV2.sql" LogicalName="SchemaV2.sql" />
+    <EmbeddedResource Include="Data/SchemaV3.sql" LogicalName="SchemaV3.sql" />
   </ItemGroup>
 </Project>
